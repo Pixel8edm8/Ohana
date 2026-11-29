@@ -491,7 +491,7 @@ function InputUI() {
                       <input value={pronouns} onChange={(event) => setPronouns(event.target.value)} placeholder=" he / him" />
                     </label>
                     <label className="field">
-                      <span>Date of birth <small>Optional</small></span>
+                      <span>Date of birth</span>
                       <input type="date" value={birthDate} onChange={(event) => setBirthDate(event.target.value)} />
                     </label>
                     <div className="field living-field">
