@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, useNavigate } from "react-router-dom";
 import { GoogleOAuthProvider, GoogleLogin } from "@react-oauth/google";
 import InputUI from "./pages/InputUI"; // adjust path if needed
+import CollaboratorView from "./pages/collaboratorView";
 import "./styles/style.css";
 
 const runtimeClientId = window.__ENV__?.VITE_GOOGLE_CLIENT_ID;
@@ -73,6 +74,7 @@ function AppRoutes() {
               <section className="options">
                 <button
                   className="option-card create-card"
+                  //onClick={() => navigate("/input")} to bypass google account login
                   onClick={() => openLogin("create")}
                 >
                   <div className="card-top">
@@ -90,6 +92,7 @@ function AppRoutes() {
 
                 <button
                   className="option-card open-card"
+                  //onClick={() => navigate("/input")}-to bypass google account login
                   onClick={() => openLogin("open")}
                 >
                   <div className="card-top">
@@ -154,6 +157,11 @@ function AppRoutes() {
       />
       {/* TODO: Fix this later so that we can give links for different trees. */}
       <Route path="/input" element={<InputUI />} />
+      <Route
+        path="/tree/:treeId"
+        element={<CollaboratorView />}
+      />
+
     </Routes>
   );
 }
