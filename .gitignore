@@ -4,6 +4,7 @@ node_modules/
 .env
 *.db
 .vscode
+.vs/
 .package-lock.json
 dist
 .idea
