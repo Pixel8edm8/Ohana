@@ -18,7 +18,7 @@ interface ParsedFamilies {
   };
 }
 
-const file = new URL("Ohana.xml", import.meta.url);
+const file = new URL("Ohana.xml", import.meta?.url);
 
 const parserOptions: X2jOptions = {
   ignoreAttributes: false,
