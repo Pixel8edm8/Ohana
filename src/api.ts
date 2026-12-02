@@ -1,74 +1,87 @@
-export async function loadDatabase() 
-{  
-  try 
-  {
-    const networkResponse = await fetch('http://localhost:3000/../backend/Ohana.xml');
-    
-    const rawXmlTextString = await networkResponse.text();
-    const xmlTranslator = new DOMParser();
-    const parsedXmlDocument = xmlTranslator.parseFromString(rawXmlTextString, 'application/xml');
-    const allPersonFields = parsedXmlDocument?.querySelectorAll('person');
+export interface Person {
+	id: number;
+	firstName: string | undefined;
+	middlename: string | undefined;
+	lastName: string | undefined;
+	suffix: string | undefined;
+	birthDate: string | undefined;
+	deathDate: string | undefined;
+	bio: string | undefined;
+}
 
-	const visualListContainer = document.getElementById('person-display-list');
-	  if (visualListContainer != undefined) { visualListContainer.innerHTML = ''; }
+interface ApiPerson {
+  "@_id": string;
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  suffix?: string;
+  birthDate?: string;
+  deathDate?: string;
+  bio?: string;
+}
 
-	const tempList = [];
-	  for (let i = 0; i < allPersonFields.length; i++)
-	  {
-		  const currentItemElement = allPersonFields[i];
+export interface Tree {
+  id: number;
+}
 
-		  if (!(currentItemElement === undefined)) 
-		  {
-			  const fnameValue = currentItemElement.querySelector('firstName')?.textContent;
-              const mnameValue = currentItemElement.querySelector('middleName')?.textContent;
-			  const lnameValue = currentItemElement.querySelector('lastName')?.textContent;
-			  const suffixValue = currentItemElement.querySelector('suffix')?.textContent;
-			  const dobValue = currentItemElement.querySelector('birthDate')?.textContent;
-			  const dodValue = currentItemElement.querySelector('deathDate')?.textContent;
-			  const bioValue = currentItemElement.querySelector('bio')?.textContent;
-			  const formattedPerson =
-			  {
-				  id: i + 1,
-				  firstName: fnameValue,
-                  middlename: mnameValue,
-				  lastName: lnameValue,
-				  suffix: suffixValue,
-				  birthDate: dobValue,
-				  deathDate: dodValue,
-				  bio: bioValue
-			  };
-			  tempList.push(formattedPerson);
-		  }
-    }
-	return tempList;
-  }
-  catch (error) 
-  {
+export interface PersonInput {
+  firstName: string;
+  lastName: string;
+  middleName?: string;
+  suffix?: string;
+  birthDate?: string;
+  deathDate?: string;
+  bio?: string;
+}
+
+const treesApiUrl = 'http://localhost:3000/api/trees';
+
+export async function loadDatabase(treeId: string | number): Promise<Person[]> {
+  try {
+    const response = await fetch(`${treesApiUrl}/${treeId}/people`);
+    if (!response.ok) throw new Error(`Failed to load people (${response.status})`);
+
+    const people = await response.json() as ApiPerson[];
+    return people.map((person) => ({
+      id: Number(person['@_id']),
+      firstName: person.firstName,
+      middlename: person.middleName,
+      lastName: person.lastName,
+      suffix: person.suffix,
+      birthDate: person.birthDate,
+      deathDate: person.deathDate,
+      bio: person.bio,
+    }));
+  } catch (error) {
     console.error('Failed to acquire data:', error);
-	return [];
+    return [];
   }
 }
 
-export async function sendToBackend(data: any) {
-    try {
-        const response = await fetch('http://localhost:3000/../../backend/Ohana.xml', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/xml',
-            },
-            body: data
-        });
+export async function addTree(): Promise<Tree> {
+  const response = await fetch(treesApiUrl, { method: 'POST' });
 
-        const result = await response.json()
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({})) as { error?: string; message?: string };
+    throw new Error(result.error ?? result.message ?? `Failed to create tree (${response.status})`);
+  }
 
-        if (!response.ok) {
-            throw new Error(result.message)
-        }
-
-        console.log('Successfully sent:', result)
-    }
-    catch (error) {
-        console.error('Backend error:', error)
-    }
+  const tree = await response.json() as { "@_id": string };
+  return { id: Number(tree['@_id']) };
 }
-loadDatabase();
+
+export async function sendToBackend(
+  treeId: string | number,
+  data: PersonInput
+): Promise<void> {
+  const response = await fetch(`${treesApiUrl}/${treeId}/people`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({})) as { error?: string; message?: string };
+    throw new Error(result.error ?? result.message ?? `Failed to save person (${response.status})`);
+  }
+}

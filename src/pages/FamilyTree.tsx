@@ -1,16 +1,5 @@
 import { useState, useEffect } from 'react';
-import { loadDatabase } from '../api';
-
-export interface Person {
-  id: number;
-  firstName: string | undefined;
-  middlename: string | undefined;
-  lastName: string | undefined;
-  suffix: string | undefined;
-  birthDate: string | undefined;
-  deathDate: string | undefined;
-  bio: string | undefined;
-}
+import { loadDatabase, type Person } from '../api';
 
 function formatFullName(person: Person): string {
   return [person.firstName, person.middlename, person.lastName, person.suffix]
@@ -20,14 +9,17 @@ function formatFullName(person: Person): string {
 
 export default function FamilyTree() {
   const [items, setItems] = useState<Person[]>([]);
+  const treeId = new URLSearchParams(window.location.search).get('treeId');
 
   useEffect(() => {
+    if (!treeId) return;
+
     async function runDatabaseCycle() {
-      const databaseStuff = await loadDatabase();
+      const databaseStuff = await loadDatabase(treeId);
       setItems(databaseStuff);
     }
     runDatabaseCycle();
-  }, []);
+  }, [treeId]);
 
   return (
     <div>

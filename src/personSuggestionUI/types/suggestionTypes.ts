@@ -17,7 +17,4 @@ export interface PersonSuggestion {
   proposedChanges: PersonChanges;
   reason: string;
   status: "pending" | "approved" | "denied";
-  submittedAt: string;
-  reviewedAt?: string;
-  reviewedBy?: string;
 }
