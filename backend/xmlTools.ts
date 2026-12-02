@@ -167,3 +167,25 @@ export async function removePerson(
   await writeXML(trees);
   return true;
 }
+
+export interface FamilyTree {
+  "@_id": string;
+  "@_adminToken"?: string;
+  person?: PersonRecord[];
+}
+
+export async function isAdmin(
+  treeID: string | number,
+  adminToken: string
+): Promise<boolean> {
+  const arrayOfTrees = await readXML();
+  const targetTree = arrayOfTrees.find(
+    (tree) => tree["@_id"] === String(treeID)
+  );
+
+  if (!targetTree || !targetTree["@_adminToken"]) {
+    return false;
+  }
+
+  return targetTree["@_adminToken"] === String(adminToken);
+}
