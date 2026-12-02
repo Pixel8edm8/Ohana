@@ -5,7 +5,7 @@ import {
   Users, UserRound, X,
 } from 'lucide-react'
 import XMLBuilder from 'fast-xml-builder'
-import { sendToBackend } from '../api.ts'
+import { sendToBackend } from '../api'
 import { FamilyTreeView } from './FamilyTreeView'
 import type { Member, Relationship, RelationKind, RelationType } from '../types/family'
 
@@ -300,7 +300,7 @@ function InputUI() {
     <div className="app-shell">
       <header className="topbar">
         <a className="brand" href="#top" aria-label="Ohana home">
-          <img src={import.meta.env.BASE_URL + "images/OhanaLogo.png"} alt="Ohana" />
+          <img src={import.meta.env?.BASE_URL + "images/OhanaLogo.png"} alt="Ohana" />
         </a>
         <div className="topbar-right">
           <div className="avatar avatar-user">Y</div>

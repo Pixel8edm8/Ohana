@@ -1,4 +1,4 @@
-FROM node:24-alpine AS builder
+FROM node:25-alpine AS builder
 WORKDIR /app
 
 COPY package*.json ./
@@ -8,4 +8,4 @@ COPY . .
 
 EXPOSE 3000
 
-CMD ["sh", "-c", "npm install && ./node_modules/.bin/vite --host 0.0.0.0 --port 3000"]
+CMD ["sh", "-c", "npm install && ./node_modules/.bin/vite --host 0.0.0.0 --port 3004"]
