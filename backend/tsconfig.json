@@ -5,11 +5,11 @@
     "lib": ["ES2022"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "rootDir": "./src",
+    "rootDir": ".",
     "outDir": "./dist",
     "sourceMap": true,
     "types": ["node"]
   },
-  "include": ["src"],
+  "include": ["."],
   "exclude": ["node_modules", "dist", "**/*.test.ts"]
 }
