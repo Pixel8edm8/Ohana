@@ -1,9 +1,10 @@
 import type { Config } from 'jest';
 
 const config: Config = {
-  projects: ['<rootDir>/src', '<rootDir>/backend'],
+  projects: ['<rootDir>/src', '<rootDir>/backend', '<rootDir>/tests'],
   clearMocks: true,
   restoreMocks: true,
+  coverageProvider: 'v8',
   coverageThreshold: {
     global: {
       branches: 80,

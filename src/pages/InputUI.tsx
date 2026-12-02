@@ -5,7 +5,7 @@ import {
   Users, UserRound, X,
 } from 'lucide-react'
 import XMLBuilder from 'fast-xml-builder'
-import { sendToBackend } from '../api.ts'
+import { sendToBackend } from '../api'
 import { FamilyTreeView } from './FamilyTreeView'
 import type { Member, Relationship, RelationKind, RelationType } from '../types/family'
 
@@ -85,14 +85,22 @@ function formatDate(value: string) {
 function InputUI() {
   const [members, setMembers] = useState<Member[]>(() => readStored(MEMBER_KEY, []))
   const [relationships, setRelationships] = useState<Relationship[]>(() => readStored(RELATION_KEY, []))
-
-  // Form mode: 'add' creates a new member; 'connect' links two existing members dragged on the tree
   const [formMode, setFormMode] = useState<'add' | 'connect'>('add')
   const [connectFromId, setConnectFromId] = useState('')
   const [connectToId, setConnectToId] = useState('')
   const [connectKind, setConnectKind] = useState<RelationKind | ''>('')
   const [connectType, setConnectType] = useState<RelationType>('Biological')
   const connectKindSelectRef = useRef<HTMLSelectElement | null>(null)
+  const [treeId] = useState(() => {
+    const savedId = localStorage.getItem('ohana-family-tree-id-v1')
+
+    if (savedId) return savedId
+
+    const newId = makeId()
+    localStorage.setItem('ohana-family-tree-id-v1', newId)
+
+    return newId
+  })
 
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
@@ -292,7 +300,7 @@ function InputUI() {
     <div className="app-shell">
       <header className="topbar">
         <a className="brand" href="#top" aria-label="Ohana home">
-          <img src={import.meta.env.BASE_URL + "images/OhanaLogo.png"} alt="Ohana" />
+          <img src={import.meta.env?.BASE_URL + "images/OhanaLogo.png"} alt="Ohana" />
         </a>
         <div className="topbar-right">
           <div className="avatar avatar-user">Y</div>
@@ -483,7 +491,7 @@ function InputUI() {
                       <input value={pronouns} onChange={(event) => setPronouns(event.target.value)} placeholder=" he / him" />
                     </label>
                     <label className="field">
-                      <span>Date of birth <small>Optional</small></span>
+                      <span>Date of birth</span>
                       <input type="date" value={birthDate} onChange={(event) => setBirthDate(event.target.value)} />
                     </label>
                     <div className="field living-field">
@@ -618,13 +626,14 @@ function InputUI() {
           <section className="tree-section">
             <h2>Family Tree</h2>
             <p style={{ fontSize: 13, color: '#64748b', marginBottom: 12 }}>
-              Drag from one person&apos;s handle to another to define a relationship between them.
+              Drag from one persons handle to another to define a relationship between them.
             </p>
-            <FamilyTreeView
-              members={members}
-              relationships={relationships}
-              onConnectMembers={handleTreeConnect}
-            />
+             <FamilyTreeView
+               members={members}
+               relationships={relationships}
+               treeId={treeId}
+               onConnectMembers={handleTreeConnect}
+              />
           </section>
         </main>
       </div>

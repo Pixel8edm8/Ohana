@@ -1,27 +1,23 @@
 import type { Config } from 'jest';
 
 const config: Config = {
-  displayName: 'frontend',
-  testEnvironment: 'jsdom',
+  displayName: 'backend',
+  testEnvironment: 'node',
   rootDir: '.',
+  extensionsToTreatAsEsm: ['.ts'],
   transform: {
-    '^.+\\.tsx?$': [
+    '^.+\\.ts$': [
       'ts-jest',
       {
+        useESM: true,
         tsconfig: '<rootDir>/tsconfig.json',
       },
     ],
   },
-  setupFilesAfterEnv: ['<rootDir>/jest.setup.ts'],
   moduleNameMapper: {
-    '^@/(.*)$': '<rootDir>/src/$1',
-    '\\.(css|less|scss|sass)$': 'identity-obj-proxy',
+    '^(\\.{1,2}/.*)\\.js$': '$1',
   },
-  collectCoverageFrom: [
-    'src/**/*.{ts,tsx}',
-    '!src/**/*.d.ts',
-    '!src/index.tsx',
-  ],
+  collectCoverageFrom: ['**/*.ts', '!**/*.d.ts', '!**/*.test.ts'],
 };
 
 export default config;

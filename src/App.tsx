@@ -2,13 +2,14 @@ import { useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, useNavigate } from "react-router-dom";
 import { GoogleOAuthProvider, GoogleLogin } from "@react-oauth/google";
 import InputUI from "./pages/InputUI"; // adjust path if needed
+import CollaboratorView from "./pages/collaboratorView";
 import "./styles/style.css";
 
 const runtimeClientId = window.__ENV__?.VITE_GOOGLE_CLIENT_ID;
 const GOOGLE_CLIENT_ID =
   runtimeClientId && runtimeClientId !== "__VITE_GOOGLE_CLIENT_ID__"
     ? runtimeClientId
-    : import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
+    : import.meta.env?.VITE_GOOGLE_CLIENT_ID || "";
 
 function AppRoutes() {
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -54,7 +55,7 @@ function AppRoutes() {
             <header className="navbar">
               <a href="#" className="logo">
                 <img
-                  src={import.meta.env.BASE_URL + "images/OhanaLogo.png"}
+                  src={import.meta.env?.BASE_URL + "images/OhanaLogo.png"}
                   alt="Ohana Family Tree"
                 />
               </a>
@@ -73,6 +74,7 @@ function AppRoutes() {
               <section className="options">
                 <button
                   className="option-card create-card"
+                  //onClick={() => navigate("/input")} to bypass google account login
                   onClick={() => openLogin("create")}
                 >
                   <div className="card-top">
@@ -90,6 +92,7 @@ function AppRoutes() {
 
                 <button
                   className="option-card open-card"
+                  //onClick={() => navigate("/input")}-to bypass google account login
                   onClick={() => openLogin("open")}
                 >
                   <div className="card-top">
@@ -154,6 +157,11 @@ function AppRoutes() {
       />
       {/* TODO: Fix this later so that we can give links for different trees. */}
       <Route path="/input" element={<InputUI />} />
+      <Route
+        path="/tree/:treeId"
+        element={<CollaboratorView />}
+      />
+
     </Routes>
   );
 }
@@ -161,7 +169,7 @@ function AppRoutes() {
 export default function App() {
   return (
     <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
-      <BrowserRouter basename={import.meta.env.BASE_URL}>
+      <BrowserRouter basename={import.meta.env?.BASE_URL}>
         <AppRoutes />
       </BrowserRouter>
     </GoogleOAuthProvider>
