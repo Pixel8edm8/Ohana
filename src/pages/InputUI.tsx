@@ -5,7 +5,7 @@ import {
   Users, UserRound, X,
 } from 'lucide-react'
 import XMLBuilder from 'fast-xml-builder'
-import { sendToBackend } from '../api.ts'
+import { sendToBackend } from '../api'
 import { FamilyTreeView } from './FamilyTreeView'
 import type { Member, Relationship, RelationKind, RelationType } from '../types/family'
 
