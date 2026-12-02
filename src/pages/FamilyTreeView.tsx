@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ReactFlow,
   Background,
@@ -14,16 +14,32 @@ import {
   type Edge,
   type NodeProps,
   type Connection,
+  
 } from '@xyflow/react'
 import ELK from 'elkjs/lib/elk.bundled.js'
 import '@xyflow/react/dist/style.css'
 import type { Member, Relationship, RelationKind } from '../types/family'
-
+import { PersonSuggestionFeature } from '../personSuggestionUI'
+import type { Person } from '../personSuggestionUI/types/suggestionTypes'
+import '../personSuggestionUI/styles/suggestions.css'
 type FamilyNodeData = {
   member: Member
 }
 
 type FamilyNode = Node<FamilyNodeData, 'familyMember'>
+function toSuggestionPerson(member: Member): Person {
+  return {
+    id: member.id,
+    firstName: member.firstName,
+    lastName: member.lastName,
+    preferredName: member.preferredName,
+    pronouns: member.pronouns,
+    birthDate: member.birthDate,
+    deathDate: member.deathDate,
+    isLiving: member.isLiving,
+    notes: member.notes,
+  }
+}
 
 function FamilyMemberNode({ data }: NodeProps<FamilyNode>) {
   const { member } = data
@@ -79,7 +95,7 @@ function FamilyMemberNode({ data }: NodeProps<FamilyNode>) {
               overflow: 'hidden',
             }}
           >
-            {displayName}
+          {displayName}
           </div>
           <div style={{ fontSize: 11, color: '#64748b' }}>
             {member.pronouns ? `${member.pronouns} · ` : ''}
@@ -199,14 +215,31 @@ function buildGraphElements(members: Member[], relationships: Relationship[]) {
 export function FamilyTreeView({
   members,
   relationships,
+  treeId,
   onConnectMembers,
 }: {
   members: Member[]
   relationships: Relationship[]
   onConnectMembers?: (sourceId: string, targetId: string) => void
+  treeId: string
 }) {
   const [nodes, setNodes, onNodesChange] = useNodesState<FamilyNode>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
+  const [selectedPerson, setSelectedPerson] = useState<Person | null>(null)
+
+  const [treeLink, setTreeLink] = useState('')
+  const [linkCopied, setLinkCopied] = useState(false)
+  const handleCreateLink = async () => {
+    const link = `${window.location.origin}/tree/${encodeURIComponent(treeId)}`
+    setTreeLink(link)
+
+    try {
+      await navigator.clipboard.writeText(link)
+      setLinkCopied(true)
+    } catch {
+      setLinkCopied(false)
+    }
+  }
 
   const { initialNodes, initialEdges } = useMemo(
     () => buildGraphElements(members, relationships),
@@ -246,22 +279,78 @@ export function FamilyTreeView({
   }
 
   return (
-    <div style={{ width: '100%', height: 600, border: '1px solid #e2e8f0', borderRadius: 12, overflow: 'hidden' }}>
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        nodeTypes={nodeTypes}
-        onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
-        onConnect={handleConnect}
-        connectionMode={ConnectionMode.Loose}
-        fitView
-        fitViewOptions={{ padding: 0.2 }}
-      >
+    <div style={{ width: '100%' }}>
+      <div style={{ marginBottom: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            type="button"
+            onClick={handleCreateLink}
+            style={{
+              padding: '9px 18px',
+              backgroundColor: '#ffffff',
+              border: '1px solid #cbd5e1',
+              borderRadius: 8,
+              color: '#334155',
+              fontSize: 14,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            {linkCopied ? 'Copied!' : 'Create Link'}
+          </button>
+        </div>
+
+        {treeLink && (
+          <div style={{ marginTop: 10 }}>
+            <input
+              type="text"
+              value={treeLink}
+              readOnly
+              onClick={(event) => event.currentTarget.select()}
+              style={{
+                width: '100%',
+                padding: 10,
+                border: '1px solid #cbd5e1',
+                borderRadius: 8,
+                fontSize: 13,
+              }}
+            />
+
+            <small style={{ color: '#64748b' }}>
+              {linkCopied
+                ? 'Link copied to clipboard!'
+                : 'Select and copy the link above.'}
+            </small>
+          </div>
+        )}
+      </div>
+
+      <div style={{ width: '100%', height: 600, border: '1px solid #e2e8f0', borderRadius: 12, overflow: 'hidden' }}>
+         <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          onNodesChange={onNodesChange}
+          onEdgesChange={onEdgesChange}
+          onConnect={handleConnect}
+          onNodeClick={(_, node) => {
+          setSelectedPerson(toSuggestionPerson(node.data.member))
+          }}
+          connectionMode={ConnectionMode.Loose}
+          fitView
+          fitViewOptions={{ padding: 0.2 }}
+          >
         <Background gap={16} color="#e2e8f0" />
         <Controls />
         <MiniMap zoomable pannable />
-      </ReactFlow>
+        </ReactFlow>
+        {selectedPerson && (
+        <PersonSuggestionFeature
+        person={selectedPerson}
+        onClose={() => setSelectedPerson(null)}
+      />
+)}
+      </div>
     </div>
   )
 }
