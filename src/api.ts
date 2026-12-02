@@ -51,7 +51,7 @@ export async function loadDatabase()
 
 export async function sendToBackend(data: any) {
     try {
-        const response = await fetch('http://localhost:3001/../../backend/Ohana.xml', {
+        const response = await fetch('http://localhost:3000/../../backend/Ohana.xml', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/xml',

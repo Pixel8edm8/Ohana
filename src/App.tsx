@@ -9,7 +9,7 @@ const runtimeClientId = window.__ENV__?.VITE_GOOGLE_CLIENT_ID;
 const GOOGLE_CLIENT_ID =
   runtimeClientId && runtimeClientId !== "__VITE_GOOGLE_CLIENT_ID__"
     ? runtimeClientId
-    : import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
+    : import.meta.env?.VITE_GOOGLE_CLIENT_ID || "";
 
 function AppRoutes() {
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -55,7 +55,7 @@ function AppRoutes() {
             <header className="navbar">
               <a href="#" className="logo">
                 <img
-                  src={import.meta.env.BASE_URL + "images/OhanaLogo.png"}
+                  src={import.meta.env?.BASE_URL + "images/OhanaLogo.png"}
                   alt="Ohana Family Tree"
                 />
               </a>
@@ -179,7 +179,7 @@ function AppRoutes() {
 export default function App() {
   return (
     <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
-      <BrowserRouter basename={import.meta.env.BASE_URL}>
+      <BrowserRouter basename={import.meta.env?.BASE_URL}>
         <AppRoutes />
       </BrowserRouter>
     </GoogleOAuthProvider>

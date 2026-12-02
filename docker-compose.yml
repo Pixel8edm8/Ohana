@@ -13,23 +13,23 @@ services:
     restart: unless-stopped
 
   ohana-dev:
-      image: ghcr.io/pixel8edm8/ohana:dev
-      build:
-        context: .
-        dockerfile: ./docker/DockerFile.dev
-      ports:
-        - "3000:3000"
-      volumes:
-        - .:/app
-        - ohana_dev_node_modules:/app/node_modules
-      environment:
-        - NODE_ENV=development
-        - CHOKIDAR_USEPOLLING=true
-      env_file:
-        - .env
-      stdin_open: true
-      tty: true
-      restart: unless-stopped
+    image: ghcr.io/pixel8edm8/ohana:dev
+    build:
+      context: .
+      dockerfile: ./docker/DockerFile.dev
+    ports:
+      - "3004:3000"
+    volumes:
+      - .:/app
+      - ohana_dev_node_modules:/app/node_modules
+    environment:
+      - NODE_ENV=development
+      - CHOKIDAR_USEPOLLING=true
+    env_file:
+      - .env
+    stdin_open: true
+    tty: true
+    restart: unless-stopped
 
 volumes:
   ohana_dev_node_modules:

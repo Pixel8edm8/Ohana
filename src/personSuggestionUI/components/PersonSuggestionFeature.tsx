@@ -42,7 +42,7 @@ export default function PersonSuggestionFeature({ person, onClose }: Props) {
           <h2 id="suggestion-question">Would you like to suggest changes?</h2>
           <p>
             You selected {person.firstName} {person.lastName}. You can suggest
-            corrections to this person's information for the tree administrator
+            corrections to this person&apos;s information for the tree administrator
             to review.
           </p>
           <div className="suggestion-actions">
@@ -127,7 +127,7 @@ function SuggestionForm({ person, onClose }: SuggestionFormProps) {
           aria-label="Close">×</button>
         <h2 id="suggestion-form-title">Suggest changes</h2>
         <p>
-          Suggest edits to {person.firstName} {person.lastName}'s information.
+          Suggest edits to {person.firstName} {person.lastName}&apos;s information.
           Admin approval required.
         </p>
 
