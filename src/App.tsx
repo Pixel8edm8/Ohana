@@ -74,7 +74,7 @@ function AppRoutes() {
               <section className="options">
                 <button
                   className="option-card create-card"
-                  //onClick={() => navigate("/input")} to bypass google account login
+                  //onClick={() => navigate("/input")} //to bypass google account login
                   onClick={() => openLogin("create")}
                 >
                   <div className="card-top">
@@ -92,7 +92,7 @@ function AppRoutes() {
 
                 <button
                   className="option-card open-card"
-                  //onClick={() => navigate("/input")}-to bypass google account login
+                  //onClick={() => navigate("/input")} //to bypass google account login
                   onClick={() => openLogin("open")}
                 >
                   <div className="card-top">
@@ -109,6 +109,16 @@ function AppRoutes() {
                 </button>
               </section>
             </main>
+            <footer style={{ textAlign: "center", padding: "20px" }}>
+              <a
+                href="https://github.com/Pixel8edm8/Ohana/blob/main/LICENSE"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: "#64748b", fontSize: "14px" }}
+              >
+                License
+              </a>
+            </footer>
 
             {isModalOpen && (
               <div className="modal-overlay" onClick={handleOverlayClick}>
