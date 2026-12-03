@@ -6,6 +6,7 @@ node_modules/
 .vscode
 .vs/
 .package-lock.json
+.github/instructions/
 dist
 .idea
 *.tsbuildinfo

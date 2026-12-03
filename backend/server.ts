@@ -14,7 +14,7 @@ import {
 } from "./xmlTools.js";
 const app = express();
 app.use(cors());
-app.use(express.json());
+app.use(express.text({ type: "application/xml" }));
 
 function getUser(req: Request): string {
   return req.header("authorization")?.replace("Bearer ", "") || "placeholder-user";
@@ -26,10 +26,6 @@ type ChangeParams = TreeParams & { changeId: string };
 
 function getTreeId(req: Request<TreeParams>): string {
   return req.params.treeId;
-}
-
-function isChangeType(value: unknown): value is "add" | "edit" | "delete" {
-  return value === "add" || value === "edit" || value === "delete";
 }
 
 app.post("/api/trees", async (req: Request, res: Response, next: NextFunction) => {
@@ -131,11 +127,6 @@ app.post(
         data?: Record<string, unknown>;
       };
 
-      if (!isChangeType(type)) {
-        res.status(400).json({ error: "Change type must be add, edit, or delete" });
-        return;
-      }
-
       if (type !== "add" && personId === undefined) {
         res.status(400).json({ error: "An existing person is required for this change type" });
         return;
@@ -143,7 +134,7 @@ app.post(
 
       const change = await submitChange(
         {
-          type,
+          type: type as "add" | "edit" | "delete",
           personId,
           data,
           authorId: getUser(req),

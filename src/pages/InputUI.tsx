@@ -23,8 +23,7 @@ const xmlBuilder = new XMLBuilder({
   format: true,
   ignoreAttributes: false,
 })
-
-function buildXmlPayload(data: Record<string, unknown>): string {
+function buildXmlPayload(data: Record<string, unknown>): string | null {
   return xmlBuilder.build({
     '?xml': { '@_version': '1.0', '@_encoding': 'UTF-8' },
     ...data,
@@ -304,7 +303,7 @@ function InputUI() {
     const xmlString = buildXmlPayload({
       relationships: { relationship: nextRelationships },
     })
-    sendToBackend(xmlString)
+      sendToBackend(xmlString)
 
     setRelationships((current) => [...current, ...nextRelationships])
     setConnectKind('')

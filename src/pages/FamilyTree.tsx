@@ -15,7 +15,7 @@ export default function FamilyTree() {
     if (!treeId) return;
 
     async function runDatabaseCycle() {
-      const databaseStuff = await loadDatabase(treeId);
+      const databaseStuff = await loadDatabase(treeId!);
       setItems(databaseStuff);
     }
     runDatabaseCycle();
