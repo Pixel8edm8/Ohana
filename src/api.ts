@@ -33,12 +33,9 @@ export interface PersonInput {
   deathDate?: string;
   bio?: string;
 }
-
-const treesApiUrl = 'http://localhost:3000/api/trees';
-
 export async function loadDatabase(treeId: string | number): Promise<Person[]> {
   try {
-    const response = await fetch(`${treesApiUrl}/${treeId}/people`);
+      const response = await fetch(`http://localhost:3000/api/trees/${treeId}/people`);
     if (!response.ok) throw new Error(`Failed to load people (${response.status})`);
 
     const people = await response.json() as ApiPerson[];
@@ -59,7 +56,7 @@ export async function loadDatabase(treeId: string | number): Promise<Person[]> {
 }
 
 export async function addTree(): Promise<Tree> {
-  const response = await fetch(treesApiUrl, { method: 'POST' });
+  const response = await fetch('http://localhost:3000/api/trees', { method: 'POST' });
 
   if (!response.ok) {
     const result = await response.json().catch(() => ({})) as { error?: string; message?: string };
@@ -70,18 +67,16 @@ export async function addTree(): Promise<Tree> {
   return { id: Number(tree['@_id']) };
 }
 
-export async function sendToBackend(
-  treeId: string | number,
-  data: PersonInput
-): Promise<void> {
-  const response = await fetch(`${treesApiUrl}/${treeId}/people`, {
+export async function sendToBackend(xmlData: string | null): Promise<void>
+{
+  const response = await fetch(`http://localhost:3000/api/trees/import`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
+    headers: { 'Content-Type': 'application/xml' },
+    body: xmlData
   });
 
   if (!response.ok) {
     const result = await response.json().catch(() => ({})) as { error?: string; message?: string };
-    throw new Error(result.error ?? result.message ?? `Failed to save person (${response.status})`);
+    throw new Error(result.error ?? result.message ?? `Failed to save tree data (${response.status})`);
   }
 }

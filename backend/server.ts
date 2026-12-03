@@ -14,7 +14,7 @@ import {
 } from "./xmlTools.js";
 const app = express();
 app.use(cors());
-app.use(express.json());
+app.use(express.text({ type: "application/xml" }));
 
 function getUser(req: Request): string {
   return req.header("authorization")?.replace("Bearer ", "") || "placeholder-user";
