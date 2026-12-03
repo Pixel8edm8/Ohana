@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, useNavigate } from "react-router-dom";
 import { GoogleOAuthProvider, GoogleLogin } from "@react-oauth/google";
 import InputUI from "./pages/InputUI"; // adjust path if needed
-import CollaboratorView from "./pages/collaboratorView";
+import CollaboratorView from "./pages/CollaboratorView";
 import "./styles/style.css";
 
 const runtimeClientId = window.__ENV__?.VITE_GOOGLE_CLIENT_ID;
