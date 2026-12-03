@@ -4,7 +4,9 @@ node_modules/
 .env
 *.db
 .vscode
+.vs/
 .package-lock.json
+.github/instructions/
 dist
 .idea
 *.tsbuildinfo
