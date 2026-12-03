@@ -11,6 +11,7 @@ export type Member = {
   id: string
   firstName: string
   lastName: string
+  suffix?: 'Jr.' | 'Sr.' | 'II' | 'III' | 'IV' | 'V'
   preferredName: string
   pronouns: string
   birthDate: string
