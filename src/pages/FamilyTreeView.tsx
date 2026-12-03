@@ -43,7 +43,7 @@ function toSuggestionPerson(member: Member): Person {
 
 function FamilyMemberNode({ data }: NodeProps<FamilyNode>) {
   const { member } = data
-  const displayName = `${member.preferredName || member.firstName} ${member.lastName}`.trim()
+  const displayName = `${member.preferredName || member.firstName} ${member.lastName}${member.suffix ? ` ${member.suffix}` : ''}`.trim()
   const initials = `${member.firstName.charAt(0)}${member.lastName.charAt(0)}`.toUpperCase()
 
   return (
@@ -95,7 +95,7 @@ function FamilyMemberNode({ data }: NodeProps<FamilyNode>) {
               overflow: 'hidden',
             }}
           >
-          {displayName}
+            {displayName}
           </div>
           <div style={{ fontSize: 11, color: '#64748b' }}>
             {member.pronouns ? `${member.pronouns} · ` : ''}
