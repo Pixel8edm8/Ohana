@@ -221,7 +221,7 @@ export function FamilyTreeView({
   members: Member[]
   relationships: Relationship[]
   onConnectMembers?: (sourceId: string, targetId: string) => void
-  treeId: string
+  treeId?: string
 }) {
   const [nodes, setNodes, onNodesChange] = useNodesState<FamilyNode>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
@@ -230,6 +230,8 @@ export function FamilyTreeView({
   const [treeLink, setTreeLink] = useState('')
   const [linkCopied, setLinkCopied] = useState(false)
   const handleCreateLink = async () => {
+    if (!treeId) return
+
     const link = `${window.location.origin}/tree/${encodeURIComponent(treeId)}`
     setTreeLink(link)
 

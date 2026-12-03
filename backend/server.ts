@@ -1,52 +1,188 @@
 import express from "express";
-import type { Request, Response, NextFunction } from "express";
+import type { NextFunction, Request, Response } from "express";
 import cors from "cors";
 import {
-  readXML,
   addPerson,
+  addTree,
+  approveChange,
   editPerson,
+  getPendingChanges,
+  readXML,
+  rejectChange,
   removePerson,
+  submitChange,
 } from "./xmlTools.js";
-
 const app = express();
 app.use(cors());
-app.use(express.json());
+app.use(express.text({ type: "application/xml" }));
 
-app.get("/api/people", async (_req: Request, res: Response, next: NextFunction) => {
+function getUser(req: Request): string {
+  return req.header("authorization")?.replace("Bearer ", "") || "placeholder-user";
+}
+
+type TreeParams = { treeId: string };
+type PersonParams = TreeParams & { id: string };
+type ChangeParams = TreeParams & { changeId: string };
+
+function getTreeId(req: Request<TreeParams>): string {
+  return req.params.treeId;
+}
+
+app.post("/api/trees", async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const data = await readXML();
-    res.json(data);
+    const tree = await addTree(getUser(req));
+    res.status(201).json(tree);
   } catch (err) {
     next(err);
   }
 });
 
-app.post("/api/people", async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const result = await addPerson(req.body);
-    res.status(201).json(result ?? { message: "Person added" });
-  } catch (err) {
-    next(err);
+app.get(
+  "/api/trees/:treeId/people",
+  async (req: Request<TreeParams>, res: Response, next: NextFunction) => {
+    try {
+      const trees = await readXML();
+      const tree = trees.find((item) => item["@_id"] === getTreeId(req));
+      if (!tree) {
+        res.status(404).json({ error: "Family tree not found" });
+        return;
+      }
+      res.json(tree.person ?? []);
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
-app.patch("/api/people/:id", async (req: Request<{ id: string }>, res: Response, next: NextFunction) => {
-  try {
-    const result = await editPerson(req.params.id, req.body);
-    res.json(result ?? { message: "Person updated" });
-  } catch (err) {
-    next(err);
+app.post(
+  "/api/trees/:treeId/people",
+  async (req: Request<TreeParams>, res: Response, next: NextFunction) => {
+    try {
+      const result = await addPerson(req.body, getTreeId(req));
+      if (!result) {
+        res.status(404).json({ error: "Family tree not found" });
+        return;
+      }
+      res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
-app.delete("/api/people/:id", async (req: Request<{ id: string }>, res: Response, next: NextFunction) => {
-  try {
-    const result = await removePerson(req.params.id);
-    res.json(result ?? { message: "Person removed" });
-  } catch (err) {
-    next(err);
+app.patch(
+  "/api/trees/:treeId/people/:id",
+  async (req: Request<PersonParams>, res: Response, next: NextFunction) => {
+    try {
+      const result = await editPerson(req.params.id, req.body, getTreeId(req));
+      if (!result) {
+        res.status(404).json({ error: "Person not found" });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
+
+app.delete(
+  "/api/trees/:treeId/people/:id",
+  async (req: Request<PersonParams>, res: Response, next: NextFunction) => {
+    try {
+      if (!(await removePerson(req.params.id, getTreeId(req)))) {
+        res.status(404).json({ error: "Person not found" });
+        return;
+      }
+      res.status(204).send();
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.get(
+  "/api/trees/:treeId/changes",
+  async (req: Request<TreeParams>, res: Response, next: NextFunction) => {
+    try {
+      const changes = await getPendingChanges(getTreeId(req));
+      if (!changes) {
+        res.status(404).json({ error: "Family tree not found" });
+        return;
+      }
+      res.json(changes);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.post(
+  "/api/trees/:treeId/changes",
+  async (req: Request<TreeParams>, res: Response, next: NextFunction) => {
+    try {
+      const { type, personId, data } = req.body as {
+        type?: unknown;
+        personId?: string | number;
+        data?: Record<string, unknown>;
+      };
+
+      if (type !== "add" && personId === undefined) {
+        res.status(400).json({ error: "An existing person is required for this change type" });
+        return;
+      }
+
+      const change = await submitChange(
+        {
+          type: type as "add" | "edit" | "delete",
+          personId,
+          data,
+          authorId: getUser(req),
+        },
+        getTreeId(req)
+      );
+
+      if (!change) {
+        res.status(404).json({ error: "Family tree not found" });
+        return;
+      }
+      res.status(201).json(change);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.post(
+  "/api/trees/:treeId/changes/:changeId/approve",
+  async (req: Request<ChangeParams>, res: Response, next: NextFunction) => {
+    try {
+      const result = await approveChange(req.params.changeId, getTreeId(req));
+      if (result.status === "not_found") {
+        res.status(404).json({ error: "Pending change not found" });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+app.post(
+  "/api/trees/:treeId/changes/:changeId/reject",
+  async (req: Request<ChangeParams>, res: Response, next: NextFunction) => {
+    try {
+      if (!(await rejectChange(req.params.changeId, getTreeId(req)))) {
+        res.status(404).json({ error: "Pending change not found" });
+        return;
+      }
+      res.status(204).send();
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   const message = err instanceof Error ? err.message : "Internal Server Error";
@@ -56,18 +192,3 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 app.listen(3000, () => {
   console.log("Server running on http://localhost:3000");
 });
-
-//Load People GET /api/people JSON returned by loadFamily()
-//Add Person POST /api/people JSON body with person data returned by addPerson()
-//Edit Person PATCH /api/people/:id JSON body with changes returned by editPerson()
-//Remove Person DELETE /api/people/:id returned by removePerson()
-
-//can connect to http://localhost:3000/api/people
-
-//Invoke-RestMethod -Uri http://localhost:3000/api/people -Method Post -ContentType "application/json" -Body '{"firstName":"Sam","lastName":"Example","birthDate":"01/15/1990","bio":"Added from terminal"}'
-
-//Invoke-RestMethod -Uri "http://localhost:3000/api/people/1" -Method Delete
-
-//Invoke-RestMethod http://localhost:3000/api/people
-
-//Invoke-RestMethod -Uri "http://localhost:3000/api/people/1" -Method Patch -ContentType "application/json" -Body '{"firstName":"Sam","lastName":"Example","bio":"Updated bio"}'
