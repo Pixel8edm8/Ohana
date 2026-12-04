@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <families xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="OhanaXSD.xsd">
+<<<<<<< HEAD
+=======
   <tree id="1" adminUserId="placeholder-user">
     <pendingChange id="1" type="edit" authorId="placeholder-user" personId="1a5ecabc-2032-4ad1-99df-c185b17b12d6">
       <firstName>Daughter2</firstName>
@@ -46,4 +48,5 @@
       <type>Spouse</type>
     </relationship>
   </tree>
+>>>>>>> 17332bddd2fbce3ad421adee350eb96c79f85c16
 </families>

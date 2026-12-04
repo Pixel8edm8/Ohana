@@ -4,6 +4,8 @@ import {
   GitBranch, Link2, Plus, Search, Trash2,
   Users, UserRound, X,
 } from 'lucide-react'
+import XMLBuilder from 'fast-xml-builder'
+import { addPerson, addTree, deletePerson, sendToBackend, treeExists } from '../api'
 import type { Connection } from '@xyflow/react'
 import { addTree, addPersonToTree, addRelationshipToTree, deletePersonFromTree, fetchFamilyDatabaseData } from '../api'
 import { FamilyTreeView } from './FamilyTreeView'
@@ -39,6 +41,35 @@ function initials(member: Member) {
 
 function fullName(member: Member) {
   return `${member.preferredName || member.firstName} ${member.lastName}${member.suffix ? ` ${member.suffix}` : ''}`.trim()
+}
+
+let treeInitializationPromise: Promise<string> | null = null
+
+function initializeTreeId(): Promise<string> {
+  if (treeInitializationPromise) return treeInitializationPromise
+
+  const initialization = (async () => {
+    const savedId = localStorage.getItem('ohana-family-tree-id-v1')
+
+    if (savedId && /^\d+$/.test(savedId) && await treeExists(savedId)) {
+      return savedId
+    }
+
+    localStorage.removeItem('ohana-family-tree-id-v1')
+    const tree = await addTree()
+    const backendTreeId = String(tree.id)
+    localStorage.setItem('ohana-family-tree-id-v1', backendTreeId)
+    return backendTreeId
+  })()
+
+  treeInitializationPromise = initialization
+  initialization.catch(() => {
+    if (treeInitializationPromise === initialization) {
+      treeInitializationPromise = null
+    }
+  })
+
+  return initialization
 }
 
 function formatDate(value: string) {
@@ -91,6 +122,9 @@ function InputUI() {
 
   useEffect(() => {
     let cancelled = false
+    initializeTreeId()
+      .then((backendTreeId) => {
+        if (!cancelled) setTreeId(backendTreeId)
 
     // The tree id lives in the URL (?treeId=...), so a refresh or a shared
     // link reopens the same tree instead of starting a new empty one. With
@@ -199,10 +233,7 @@ function InputUI() {
 
   async function handleConnectSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!treeId) {
-      setNotice('The family tree is still initializing.')
-      return
-    }
+    if (!treeId) return
     if (!connectFromId || !connectToId || !connectKind || connectFromId === connectToId) return
 
     const fromMember = memberById.get(connectFromId)
@@ -259,10 +290,7 @@ function InputUI() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!treeId) {
-      setNotice('The family tree is still initializing.')
-      return
-    }
+    if (!treeId) return
     const cleanFirst = firstName.trim()
     const cleanLast = lastName.trim()
     if (!cleanFirst || !cleanLast) return
@@ -279,6 +307,36 @@ function InputUI() {
         return
       }
 
+  if (birthDate && deathDate < birthDate) {
+    setNotice('Date of passing cannot be before the date of birth.')
+    return
+  }
+}
+
+    const preferred = preferredName.trim()
+    const cleanPronouns = pronouns.trim()
+    const cleanNotes = notes.trim()
+    const cleanDeathDate = isLiving ? '' : deathDate
+    const createdAt = new Date().toISOString()
+
+    let backendPerson: { id: string }
+    try {
+      backendPerson = await addPerson(treeId, {
+        firstName: cleanFirst,
+        lastName: cleanLast,
+        suffix: suffix || undefined,
+        preferredName: preferred || undefined,
+        pronouns: cleanPronouns || undefined,
+        birthDate: birthDate || undefined,
+        deathDate: cleanDeathDate || undefined,
+        isLiving,
+        notes: cleanNotes || undefined,
+        createdAt,
+      })
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not add the family member.')
+      return
+    }
       if (birthDate && deathDate < birthDate) {
         setNotice('Date of passing cannot be before the date of birth.')
         return
@@ -286,18 +344,40 @@ function InputUI() {
     }
 
     const newMember: Member = {
-      id: makeId(),
+      id: backendPerson.id,
       firstName: cleanFirst,
       lastName: cleanLast,
       suffix: suffix || undefined,
+      preferredName: preferred,
+      pronouns: cleanPronouns,
+      birthDate,
+      deathDate: cleanDeathDate,
       preferredName: preferredName.trim() || undefined,
       pronouns: pronouns.trim() || undefined,
       birthDate: birthDate || undefined,
       deathDate: isLiving ? undefined : deathDate || undefined,
       isLiving,
+      notes: cleanNotes,
+      createdAt,
       notes: notes.trim() || undefined,
     }
 
+    const nextRelationships: Relationship[] = []
+    links.forEach((link) => {
+      if (!link.personId || !link.kind) return
+      const kind = link.kind as RelationKind
+      nextRelationships.push({
+        id: makeId(), fromId: newMember.id, toId: link.personId,
+        kind, type: link.type, notes: '',
+      })
+      nextRelationships.push({
+        id: makeId(), fromId: link.personId, toId: newMember.id,
+        kind: inverseKind[kind], type: link.type, notes: '',
+      })
+    })
+
+    setMembers((current) => [newMember, ...current])
+    setRelationships((current) => [...current, ...nextRelationships])
     try {
       const savedMember = await addPersonToTree(treeId, newMember)
       for (const link of links) {
@@ -322,11 +402,35 @@ function InputUI() {
     window.setTimeout(() => setNotice(''), 4500)
   }
 
+  function handleSaveAll() {
+    if (!treeId) return
+    const xmlString = buildXmlPayload({
+      familyTree: {
+        members: { member: members },
+        relationships: { relationship: relationships },
+      },
+    })
+    sendToBackend(xmlString)
+  }
+
+  async function deleteMember(memberId: string) {
   async function deleteMember(memberId: string) {
     const member = memberById.get(memberId)
     if (!member) return
     const confirmed = window.confirm(`Remove ${fullName(member)} and their relationship links?`)
     if (!confirmed) return
+
+    if (!treeId) return
+
+    try {
+      await deletePerson(treeId, memberId)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not delete the family member.')
+      return
+    }
+
+    setMembers((current) => current.filter((item) => item.id !== memberId))
+    setRelationships((current) => current.filter((item) => item.fromId !== memberId && item.toId !== memberId))
     if (!treeId) return
     try {
       await deletePersonFromTree(treeId, memberId)
@@ -501,7 +605,7 @@ function InputUI() {
                       <button type="button" className="button-quiet" onClick={() => setFormMode('add')}>
                         Cancel
                       </button>
-                      <button type="submit" className="button-primary">
+                       <button type="submit" className="button-primary" disabled={!treeId}>
                         Save connection <ArrowRight size={16} />
                       </button>
                     </div>
@@ -603,7 +707,7 @@ function InputUI() {
                     <span><b>*</b> Required fields</span>
                     <div className="footer-actions">
                       <button type="button" className="button-quiet" onClick={resetForm}>Clear form</button>
-                      <button type="submit" className="button-primary">Add family member <ArrowRight size={16} /></button>
+                       <button type="submit" className="button-primary" disabled={!treeId}>Add family member <ArrowRight size={16} /></button>
                     </div>
                   </div>
                 </form>
@@ -625,6 +729,14 @@ function InputUI() {
               <div className="footer-actions">
                 <div className="directory-count">{members.length} {members.length === 1 ? 'person' : 'people'}</div>
               </div>
+              <button
+                type="button"
+                className="button-primary"
+                onClick={handleSaveAll}
+                disabled={!treeId}
+              >
+                Save your changes
+              </button>
             </div>
             <div className="directory-toolbar">
               <div className="search-box"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search family members" /></div>
@@ -650,7 +762,7 @@ function InputUI() {
                           {connections.length > 0 && <div className="connection-chips">{connections.slice(0, 3).map((connection) => <span key={connection.id}><Link2 size={11} /> {connection.kind} of {fullName(connection.person!)}</span>)}{connections.length > 3 && <span>+{connections.length - 3} more</span>}</div>}
                           {member.notes && <p className="member-note">{member.notes}</p>}
                         </div>
-                        <button className="icon-button delete-member" type="button" onClick={() => deleteMember(member.id)} title={`Remove ${fullName(member)}`} aria-label={`Remove ${fullName(member)}`}><Trash2 size={16} /></button>
+                        <button className="icon-button delete-member" type="button" onClick={() => deleteMember(member.id)} title={`Remove ${fullName(member)}`} aria-label={`Remove ${fullName(member)}`} disabled={!treeId}><Trash2 size={16} /></button>
                       </article>
                     )
                   })}

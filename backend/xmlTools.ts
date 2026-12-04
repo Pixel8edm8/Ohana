@@ -723,6 +723,134 @@ function getChangeFields(change: PendingChange): PersonFields {
   return fields;
 }
 
+<<<<<<< HEAD
+export async function readXML(): Promise<FamilyTree[]> {
+  const xmlContent = await readFile(await getDatabaseFile(), "utf8");
+  const parsed = parser.parse(xmlContent) as ParsedFamilies;
+  return parsed.families?.tree ?? [];
+}
+
+export async function writeXML(trees: FamilyTree[]): Promise<void> {
+  const builtXml = builder.build({
+    families: { ...rootAttributes, tree: trees },
+  });
+  await writeFile(await getDatabaseFile(), builtXml, "utf8");
+}
+
+export async function addTree(adminUserId: string): Promise<FamilyTree> {
+  const trees = await readXML();
+  const newTree: FamilyTree = {
+    "@_id": getNextId(trees),
+    "@_adminUserId": adminUserId,
+  };
+  trees.push(newTree);
+  await writeXML(trees);
+  return newTree;
+}
+
+export async function removeTree(treeID: string | number): Promise<boolean> {
+  const trees = await readXML();
+  const targetId = String(treeID);
+  const filtered = trees.filter((tree) => tree["@_id"] !== targetId);
+
+  if (filtered.length === trees.length) {
+    return false;
+  }
+
+  await writeXML(filtered);
+  return true;
+}
+
+export async function addPerson(
+  personData: PersonFields,
+  treeID: string | number
+): Promise<PersonRecord | null> {
+  const trees = await readXML();
+  const targetTree = getTree(trees, treeID);
+
+  if (!targetTree) {
+    return null;
+  }
+
+  if (!targetTree.person) {
+    targetTree.person = [];
+  }
+
+  const newPerson: PersonRecord = {
+    ...personData,
+    "@_id": getNextId(targetTree.person),
+  };
+
+  targetTree.person.push(newPerson);
+  await writeXML(trees);
+  return newPerson;
+}
+
+export async function editPerson(
+  personID: string | number,
+  changes: Partial<PersonFields>,
+  treeID: string | number
+): Promise<PersonRecord | null> {
+  const trees = await readXML();
+  const targetTree = getTree(trees, treeID);
+
+  if (!targetTree?.person) {
+    return null;
+  }
+
+  const personIndex = targetTree.person.findIndex(
+    (person) => person["@_id"] === String(personID)
+  );
+
+  if (personIndex === -1) {
+    return null;
+  }
+
+  const existing = targetTree.person[personIndex]!;
+  const updated: PersonRecord = {
+    ...existing,
+    ...changes,
+    "@_id": existing["@_id"],
+  };
+
+  targetTree.person[personIndex] = updated;
+  await writeXML(trees);
+  return updated;
+}
+
+export async function removePerson(
+  personID: string | number,
+  treeID: string | number
+): Promise<boolean> {
+  const trees = await readXML();
+  const targetTree = getTree(trees, treeID);
+
+  if (!targetTree?.person) {
+    return false;
+  }
+
+  const targetId = String(personID);
+  const initialLength = targetTree.person.length;
+  targetTree.person = targetTree.person.filter(
+    (person) => person["@_id"] !== targetId
+  );
+
+  if (targetTree.person.length === initialLength) {
+    return false;
+  }
+
+  if (targetTree.pendingChanges) {
+    targetTree.pendingChanges = targetTree.pendingChanges.filter(
+      (change) => change["@_personId"] !== targetId,
+    );
+  }
+
+  await writeXML(trees);
+  return true;
+}
+
+=======
+>>>>>>> 17332bddd2fbce3ad421adee350eb96c79f85c16
 export async function submitChange(
   change: PendingChangeInput,
   treeId: string | number,
