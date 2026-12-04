@@ -22,17 +22,6 @@ export const GenealogySymbolGlyph: React.FC<{
         </svg>
       );
 
-    case 'guardian-ward':
-      return (
-        <svg width="20" height="20" viewBox="0 0 24 24" aria-label={label} role="img">
-          <path d="M9 5H6v14h3" fill="none" stroke="#0369a1" strokeWidth="2" strokeLinecap="round" />
-          <path d="M15 5h3v14h-3" fill="none" stroke="#0369a1" strokeWidth="2" strokeLinecap="round" />
-          <text x="12" y="15" textAnchor="middle" fontSize="9" fontWeight="700" fill="#0369a1">
-            G
-          </text>
-        </svg>
-      );
-
     case 'parent-child':
     default:
       return (

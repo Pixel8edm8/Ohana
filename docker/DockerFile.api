@@ -1,0 +1,35 @@
+# Ohana API — the Express backend that reads/writes backend/Ohana.xml.
+# Two stages: build the backend with tsc, then run it on a slim Node image.
+# The frontend (ohana-app / ohana-dev) talks to this service; without it the
+# app has no data. Build it with: docker compose build ohana-api
+FROM node:25-alpine AS builder
+
+WORKDIR /app
+
+# Install every dependency first (tsc is a devDependency, so this stage
+# needs the full set), then copy only what the backend build reads.
+COPY package*.json ./
+RUN npm ci
+
+COPY tsconfig.json ./
+COPY backend ./backend
+RUN npx tsc -b backend
+
+FROM node:25-alpine AS runner
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm ci --omit=dev
+
+COPY --from=builder /app/backend/dist ./backend/dist
+COPY backend/Ohana.xml ./backend/Ohana.xml
+COPY backend/OhanaXSD.xsd ./backend/OhanaXSD.xsd
+
+# The XML file is the database. Bind-mount your own copy over it to keep
+# data across container rebuilds (see docker-compose.yml), or leave it and
+# the seed file above is used.
+ENV NODE_ENV=production
+ENV OHANA_XML_PATH=/app/backend/Ohana.xml
+EXPOSE 3000
+CMD ["node", "backend/dist/server.js"]

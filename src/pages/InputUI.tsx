@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowRight, BookOpen, Check, ChevronDown,
-  GitBranch, Link2, Plus, Search, Trash2,
+  GitBranch, Link2, Pencil, Plus, Search, Trash2,
   Users, UserRound, X,
 } from 'lucide-react'
 import type { Connection } from '@xyflow/react'
-import { addTree, addPersonToTree, addRelationshipToTree, deletePersonFromTree, fetchFamilyDatabaseData } from '../api'
+import { addTree, addPersonToTree, addRelationshipToTree, approveChange, deletePersonFromTree, fetchFamilyDatabaseData, fetchPendingChanges, rejectChange, updatePersonInTree } from '../api'
 import { FamilyTreeView } from './FamilyTreeView'
-import type { Member, Relationship, RelationKind } from '../types/family'
+import { SuggestionsOverlay, changeKey } from '../components/SuggestionsOverlay'
+import { isLivingMember, type Member, type PendingChange, type Relationship, type RelationKind } from '../types/family'
 
 type RelationshipDraft = {
   id: string
@@ -15,17 +16,16 @@ type RelationshipDraft = {
   kind: RelationKind | ''
 }
 
-// The only relationship kinds the tree supports. A relationship's `type` is
-// always its kind; the old Biological/Adoptive/Step/... distinction is gone.
+// The only relationship kinds the tree supports. A link is stored as an
+// ID field on the people (spouseID, parent1ID, parent2ID) — Parent and
+// Child are two views of the same parent link, Spouse is mutual.
 const relationKinds: RelationKind[] = [
-  'Parent', 'Child', 'Ward', 'Guardian', 'Spouse',
+  'Parent', 'Child', 'Spouse',
 ]
 
 const inverseKind: Record<RelationKind, RelationKind> = {
   Parent: 'Child',
   Child: 'Parent',
-  Ward: 'Guardian',
-  Guardian: 'Ward',
   Spouse: 'Spouse',
 }
 
@@ -34,11 +34,11 @@ function makeId() {
 }
 
 function initials(member: Member) {
-  return `${member.firstName.charAt(0)}${member.lastName.charAt(0)}`.toUpperCase()
+  return `${(member.firstName ?? '').charAt(0)}${(member.lastName ?? '').charAt(0)}`.toUpperCase()
 }
 
 function fullName(member: Member) {
-  return `${member.preferredName || member.firstName} ${member.lastName}${member.suffix ? ` ${member.suffix}` : ''}`.trim()
+  return `${member.firstName ?? ''} ${member.middleName ?? ''} ${member.lastName ?? ''}${member.suffix ? ` ${member.suffix}` : ''}`.replace(/\s+/g, ' ').trim()
 }
 
 function formatDate(value: string) {
@@ -72,14 +72,14 @@ function InputUI() {
   const [refreshToken, setRefreshToken] = useState(0)
 
   const [firstName, setFirstName] = useState('')
+  const [middleName, setMiddleName] = useState('')
   const [lastName, setLastName] = useState('')
   const [suffix, setSuffix] = useState<Member['suffix'] | ''>('')
-  const [preferredName, setPreferredName] = useState('')
-  const [pronouns, setPronouns] = useState('')
   const [birthDate, setBirthDate] = useState('')
   const [isLiving, setIsLiving] = useState(true)
   const [deathDate, setDeathDate] = useState('')
-  const [notes, setNotes] = useState('')
+  const [bio, setBio] = useState('')
+  const [pronouns, setPronouns] = useState('')
   const [links, setLinks] = useState<RelationshipDraft[]>([
     { id: makeId(), personId: '', kind: '' },
   ])
@@ -88,6 +88,15 @@ function InputUI() {
   const [showAll, setShowAll] = useState(false)
   const [notice, setNotice] = useState('')
   const [treeError, setTreeError] = useState('')
+  // Owner review state: pending suggestions from the backend, whether the
+  // signed-in caller owns this tree, and the ones parked for later. The
+  // set-aside list lives only here (the schema has no place for it).
+  const [pendingChanges, setPendingChanges] = useState<PendingChange[]>([])
+  const [isOwner, setIsOwner] = useState(false)
+  const [setAside, setSetAside] = useState<PendingChange[]>([])
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false)
+  // The person being edited in the add form (null = adding a new person).
+  const [editingId, setEditingId] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -117,6 +126,10 @@ function InputUI() {
           if (cancelled) return
           setMembers(data.members)
           setRelationships(data.relationships)
+          setIsOwner(data.isOwner === true)
+          const changes = await fetchPendingChanges(backendTreeId)
+          if (cancelled) return
+          setPendingChanges(changes)
         } catch (error: unknown) {
           if (cancelled) return
           setTreeError(error instanceof Error ? error.message : 'Could not load the family tree.')
@@ -133,13 +146,45 @@ function InputUI() {
   }, [])
 
   /** Re-reads the tree from the backend after a save, so the form, the
-   * directory, and the tree view all show the same saved data. */
+   * directory, and the tree view all show the same saved data. Pending
+   * suggestions are re-read too — deciding one shifts every later index. */
   async function refreshFromBackend() {
     if (!treeId) return
     const data = await fetchFamilyDatabaseData(treeId)
     setMembers(data.members)
     setRelationships(data.relationships)
+    setIsOwner(data.isOwner === true)
+    setPendingChanges(await fetchPendingChanges(treeId))
     setRefreshToken((n) => n + 1)
+  }
+
+  // Set-asides that are still pending, matched by content (see
+  // SuggestionsOverlay.changeKey) — ones already decided disappear.
+  const visibleSetAside = setAside.filter((saved) =>
+    pendingChanges.some((change) => changeKey(change) === changeKey(saved)),
+  )
+
+  // Owner's decision on a suggestion, from the tree menu or the overlay.
+  async function handleReviewChange(change: PendingChange, decision: 'approve' | 'reject' | 'set-aside') {
+    if (!treeId) return
+    if (decision === 'set-aside') {
+      setSetAside((current) =>
+        current.some((saved) => changeKey(saved) === changeKey(change)) ? current : [...current, change],
+      )
+      setNotice('Suggestion set aside for later.')
+      window.setTimeout(() => setNotice(''), 4500)
+      return
+    }
+    try {
+      if (decision === 'approve') await approveChange(treeId, change.id)
+      else await rejectChange(treeId, change.id)
+      setSetAside((current) => current.filter((saved) => changeKey(saved) !== changeKey(change)))
+      await refreshFromBackend()
+      setNotice(decision === 'approve' ? 'Suggestion approved.' : 'Suggestion denied.')
+      window.setTimeout(() => setNotice(''), 4500)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not update the suggestion.')
+    }
   }
 
   const memberById = useMemo(
@@ -150,13 +195,13 @@ function InputUI() {
   const filteredMembers = useMemo(() => {
     const query = search.trim().toLowerCase()
     return members.filter((member) => {
-      const matchesSearch = !query || `${member.firstName} ${member.lastName} ${member.preferredName}`.toLowerCase().includes(query)
-      const matchesTab = activeTab === 'all' || (activeTab === 'living' ? member.isLiving : !member.isLiving)
+      const matchesSearch = !query || `${member.firstName ?? ''} ${member.middleName ?? ''} ${member.lastName ?? ''} ${member.bio ?? ''}`.toLowerCase().includes(query)
+      const matchesTab = activeTab === 'all' || (activeTab === 'living' ? isLivingMember(member) : !isLivingMember(member))
       return matchesSearch && matchesTab
     })
   }, [members, search, activeTab])
 
-  const livingCount = members.filter((member) => member.isLiving).length
+  const livingCount = members.filter((member) => isLivingMember(member)).length
   const deceasedCount = members.length - livingCount
 
   function updateLink(id: string, field: keyof Omit<RelationshipDraft, 'id'>, value: string) {
@@ -172,16 +217,37 @@ function InputUI() {
   }
 
   function resetForm() {
+    setEditingId(null)
     setFirstName('')
+    setMiddleName('')
     setLastName('')
     setSuffix('')
-    setPreferredName('')
-    setPronouns('')
     setBirthDate('')
     setIsLiving(true)
     setDeathDate('')
-    setNotes('')
+    setBio('')
+    setPronouns('')
     setLinks([{ id: makeId(), personId: '', kind: '' }])
+  }
+
+  // Load a saved person into the add form for editing. Saving sends a
+  // PATCH with empty strings for fields the user emptied (the backend
+  // clears those); links are untouched unless new ones are added below.
+  function startEdit(member: Member) {
+    setEditingId(member.id)
+    setFirstName(member.firstName ?? '')
+    setMiddleName(member.middleName ?? '')
+    setLastName(member.lastName ?? '')
+    setSuffix(member.suffix ?? '')
+    setBirthDate(member.birthDate ?? '')
+    const living = isLivingMember(member)
+    setIsLiving(living)
+    setDeathDate(living ? '' : member.deathDate ?? '')
+    setBio(member.bio ?? '')
+    setPronouns(member.pronouns ?? '')
+    setLinks([{ id: makeId(), personId: '', kind: '' }])
+    setFormMode('add')
+    document.getElementById('member-form-card')?.scrollIntoView({ behavior: 'smooth' })
   }
 
   // Triggered when dragging a connection between two nodes in FamilyTreeView
@@ -195,6 +261,14 @@ function InputUI() {
     window.setTimeout(() => {
       connectKindSelectRef.current?.focus()
     }, 350)
+  }
+
+  // Admin node click in the tree: no suggestion dialog — pre-fill the
+  // relation with the clicked person as the first person, same as dragging
+  // a handle from them. (Editing is the pencil on the directory card.)
+  function handleAdminSelect(member: Member) {
+    if (!isOwner) return
+    handleTreeConnect({ source: member.id, target: null, sourceHandle: null, targetHandle: null })
   }
 
   async function handleConnectSubmit(event: FormEvent<HTMLFormElement>) {
@@ -225,27 +299,11 @@ function InputUI() {
       return
     }
 
-    // Both directions are stored, so the tree can be walked either way.
-    const forward: Relationship = {
-      id: makeId(),
-      fromId: connectFromId,
-      toId: connectToId,
-      kind,
-      type: kind,
-      notes: '',
-    }
-    const backward: Relationship = {
-      id: makeId(),
-      fromId: connectToId,
-      toId: connectFromId,
-      kind: inverseKind[kind],
-      type: inverseKind[kind],
-      notes: '',
-    }
-
+    // One call: the backend writes the link onto the people (a parent link
+    // sets the child's parent1ID/parent2ID, a spouse link sets both
+    // spouseIDs). The reciprocal view is derived, not stored.
     try {
-      await addRelationshipToTree(treeId, forward)
-      await addRelationshipToTree(treeId, backward)
+      await addRelationshipToTree(treeId, { fromId: connectFromId, toId: connectToId, kind })
       await refreshFromBackend()
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not save the connection.')
@@ -285,31 +343,45 @@ function InputUI() {
       }
     }
 
-    const newMember: Member = {
-      id: makeId(),
+    // The backend assigns the person's id (next positive integer) — the
+    // client never invents one.
+    const newMember: Partial<Member> = {
       firstName: cleanFirst,
+      middleName: middleName.trim() || undefined,
       lastName: cleanLast,
       suffix: suffix || undefined,
-      preferredName: preferredName.trim() || undefined,
-      pronouns: pronouns.trim() || undefined,
       birthDate: birthDate || undefined,
       deathDate: isLiving ? undefined : deathDate || undefined,
-      isLiving,
-      notes: notes.trim() || undefined,
+      bio: bio.trim() || undefined,
+      pronouns: pronouns.trim() || undefined,
     }
 
     try {
-      const savedMember = await addPersonToTree(treeId, newMember)
+      // Editing an existing person: PATCH the saved record (empty strings
+      // clear fields), then add any new links from the form. Adding a new
+      // person: POST, then link the new id.
+      let savedMemberId: string
+      if (editingId) {
+        await updatePersonInTree(treeId, editingId, {
+          firstName: cleanFirst,
+          middleName: middleName.trim(),
+          lastName: cleanLast,
+          suffix: suffix,
+          birthDate: birthDate,
+          deathDate: isLiving ? '' : deathDate,
+          bio: bio.trim(),
+          pronouns: pronouns.trim(),
+        })
+        savedMemberId = editingId
+      } else {
+        const savedMember = await addPersonToTree(treeId, newMember)
+        savedMemberId = savedMember.id
+      }
       for (const link of links) {
         if (!link.personId || !link.kind) continue
         const kind = link.kind as RelationKind
         await addRelationshipToTree(treeId, {
-          id: makeId(), fromId: savedMember.id, toId: link.personId,
-          kind, type: kind, notes: '',
-        })
-        await addRelationshipToTree(treeId, {
-          id: makeId(), fromId: link.personId, toId: savedMember.id,
-          kind: inverseKind[kind], type: inverseKind[kind], notes: '',
+          fromId: savedMemberId, toId: link.personId, kind,
         })
       }
       await refreshFromBackend()
@@ -318,7 +390,7 @@ function InputUI() {
       return
     }
     resetForm()
-    setNotice(`${fullName(newMember)} was added to your family.`)
+    setNotice(editingId ? `${fullName(newMember as Member)} was updated.` : `${fullName(newMember as Member)} was added to your family.`)
     window.setTimeout(() => setNotice(''), 4500)
   }
 
@@ -407,7 +479,7 @@ function InputUI() {
             <section className="form-card" id="member-form-card">
               <div className="card-heading">
                 <div>
-                  <h2>{formMode === 'connect' ? 'Connect existing family members' : 'Add a family member'}</h2>
+                  <h2>{formMode === 'connect' ? 'Connect existing family members' : editingId ? 'Edit family member' : 'Add a family member'}</h2>
                 </div>
                 {members.length >= 2 && (
                   <div className="living-toggle" role="group" aria-label="Form mode">
@@ -516,6 +588,10 @@ function InputUI() {
                       <input value={firstName} onChange={(event) => setFirstName(event.target.value)} placeholder="Tom" required />
                     </label>
                     <label className="field">
+                      <span>Middle name <small>Optional</small></span>
+                      <input value={middleName} onChange={(event) => setMiddleName(event.target.value)} />
+                    </label>
+                    <label className="field">
                       <span>Last name <b>*</b></span>
                       <input value={lastName} onChange={(event) => setLastName(event.target.value)} placeholder="Cruise" required />
                     </label>
@@ -532,12 +608,8 @@ function InputUI() {
                        </select>
                       </label>
                     <label className="field">
-                      <span>Preferred name <small>Optional</small></span>
-                      <input value={preferredName} onChange={(event) => setPreferredName(event.target.value)} />
-                    </label>
-                    <label className="field">
                       <span>Pronouns <small>Optional</small></span>
-                      <input value={pronouns} onChange={(event) => setPronouns(event.target.value)} placeholder=" he / him" />
+                      <input value={pronouns} onChange={(event) => setPronouns(event.target.value)} placeholder="he/him" />
                     </label>
                     <label className="field">
                       <span>Date of birth</span>
@@ -596,14 +668,14 @@ function InputUI() {
                   <div className="section-kicker notes-kicker"><span>NOTES</span><i /></div>
                   <label className="field notes-field">
                     <span><small>Optional</small></span>
-                    <textarea value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="A memoir" rows={3} />
+                    <textarea value={bio} onChange={(event) => setBio(event.target.value)} placeholder="A memoir" rows={3} />
                   </label>
 
                   <div className="form-footer">
                     <span><b>*</b> Required fields</span>
                     <div className="footer-actions">
-                      <button type="button" className="button-quiet" onClick={resetForm}>Clear form</button>
-                      <button type="submit" className="button-primary">Add family member <ArrowRight size={16} /></button>
+                      <button type="button" className="button-quiet" onClick={resetForm}>{editingId ? 'Cancel edit' : 'Clear form'}</button>
+                      <button type="submit" className="button-primary">{editingId ? 'Save changes' : 'Add family member'} <ArrowRight size={16} /></button>
                     </div>
                   </div>
                 </form>
@@ -645,11 +717,12 @@ function InputUI() {
                     return (
                       <article className="member-card" key={member.id}>
                         <div className={`member-avatar avatar-${index % 5}`}>{initials(member)}</div>
-                        <div className="member-main"><div className="member-name-line"><h3>{fullName(member)}</h3>{!member.isLiving && <span className="remembered-tag">Deceased</span>}</div>
-                          <div className="member-meta">{member.pronouns && <span>{member.pronouns}</span>}{member.birthDate && <span>{formatDate(member.birthDate)}{!member.isLiving && member.deathDate ? ` – ${formatDate(member.deathDate)}` : ''}</span>}{!member.pronouns && !member.birthDate && <span>Family member</span>}</div>
+                        <div className="member-main"><div className="member-name-line"><h3>{fullName(member)}</h3>{!isLivingMember(member) && <span className="remembered-tag">Deceased</span>}</div>
+                          <div className="member-meta">{member.birthDate && <span>{formatDate(member.birthDate)}{!isLivingMember(member) && member.deathDate ? ` – ${formatDate(member.deathDate)}` : ''}</span>}{!member.birthDate && <span>Family member</span>}</div>
                           {connections.length > 0 && <div className="connection-chips">{connections.slice(0, 3).map((connection) => <span key={connection.id}><Link2 size={11} /> {connection.kind} of {fullName(connection.person!)}</span>)}{connections.length > 3 && <span>+{connections.length - 3} more</span>}</div>}
-                          {member.notes && <p className="member-note">{member.notes}</p>}
+                          {member.bio && <p className="member-note">{member.bio}</p>}
                         </div>
+                        <button className="icon-button delete-member" type="button" onClick={() => startEdit(member)} title={`Edit ${fullName(member)}`} aria-label={`Edit ${fullName(member)}`}><Pencil size={16} /></button>
                         <button className="icon-button delete-member" type="button" onClick={() => deleteMember(member.id)} title={`Remove ${fullName(member)}`} aria-label={`Remove ${fullName(member)}`}><Trash2 size={16} /></button>
                       </article>
                     )
@@ -664,14 +737,47 @@ function InputUI() {
             <p style={{ fontSize: 13, color: '#64748b', marginBottom: 12 }}>
               Drag from one persons handle to another to define a relationship between them.
             </p>
+            {visibleSetAside.length > 0 && (
+              <div style={{ marginBottom: 12 }}>
+                <button
+                  type="button"
+                  onClick={() => setSuggestionsOpen(true)}
+                  style={{
+                    padding: '9px 18px',
+                    backgroundColor: '#ffffff',
+                    border: '1px solid #16a34a',
+                    borderRadius: 8,
+                    color: '#15803d',
+                    fontSize: 14,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Suggestions set aside ({visibleSetAside.length})
+                </button>
+              </div>
+            )}
              <FamilyTreeView
                treeId={treeId ?? undefined}
                refreshToken={refreshToken}
                onConnectMembers={handleTreeConnect}
+               onSelectMember={handleAdminSelect}
+               isOwner={isOwner}
+               pendingChanges={pendingChanges}
+               onReviewChange={handleReviewChange}
               />
           </section>
         </main>
       </div>
+      {suggestionsOpen && (
+        <SuggestionsOverlay
+          changes={visibleSetAside}
+          members={members}
+          onDecide={handleReviewChange}
+          onRemove={(change) => setSetAside((current) => current.filter((saved) => changeKey(saved) !== changeKey(change)))}
+          onClose={() => setSuggestionsOpen(false)}
+        />
+      )}
     </div>
   )
 }
