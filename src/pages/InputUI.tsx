@@ -5,9 +5,8 @@ import {
   Users, UserRound, X,
 } from 'lucide-react'
 import XMLBuilder from 'fast-xml-builder'
-import { sendToBackend } from '../api'
+import { addTree, sendToBackend, submitSuggestion } from '../api'
 import { FamilyTreeView } from './FamilyTreeView'
-import { submitSuggestion } from '../api'
 import type { Member, Relationship, RelationKind, RelationType } from '../types/family'
 
 type RelationshipDraft = {
@@ -91,16 +90,7 @@ function InputUI() {
   const [connectKind, setConnectKind] = useState<RelationKind | ''>('')
   const [connectType, setConnectType] = useState<RelationType>('Biological')
   const connectKindSelectRef = useRef<HTMLSelectElement | null>(null)
-  const [treeId] = useState(() => {
-    const savedId = localStorage.getItem('ohana-family-tree-id-v1')
-
-    if (savedId) return savedId
-
-    const newId = makeId()
-    localStorage.setItem('ohana-family-tree-id-v1', newId)
-
-    return newId
-  })
+  const [treeId, setTreeId] = useState<string | null>(null)
 
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
@@ -117,6 +107,39 @@ function InputUI() {
   const [activeTab, setActiveTab] = useState<'all' | 'living' | 'deceased'>('all')
   const [showAll, setShowAll] = useState(false)
   const [notice, setNotice] = useState('')
+  const [treeError, setTreeError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    const savedId = localStorage.getItem('ohana-family-tree-id-v1')
+
+    if (savedId && /^\d+$/.test(savedId)) {
+      setTreeId(savedId)
+      return () => {
+        cancelled = true
+      }
+    }
+
+    localStorage.removeItem('ohana-family-tree-id-v1')
+
+    addTree()
+      .then((tree) => {
+        if (cancelled) return
+
+        const backendTreeId = String(tree.id)
+        localStorage.setItem('ohana-family-tree-id-v1', backendTreeId)
+        setTreeId(backendTreeId)
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return
+
+        setTreeError(error instanceof Error ? error.message : 'Could not create the family tree.')
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     localStorage.setItem(MEMBER_KEY, JSON.stringify(members))
@@ -183,6 +206,10 @@ function InputUI() {
 
   function handleConnectSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!treeId) {
+      setNotice('The family tree is still initializing.')
+      return
+    }
     if (!connectFromId || !connectToId || !connectKind || connectFromId === connectToId) return
 
     const fromMember = memberById.get(connectFromId)
@@ -223,6 +250,10 @@ function InputUI() {
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!treeId) {
+      setNotice('The family tree is still initializing.')
+      return
+    }
     const cleanFirst = firstName.trim()
     const cleanLast = lastName.trim()
     if (!cleanFirst || !cleanLast) return
@@ -254,22 +285,17 @@ function InputUI() {
       })
     })
 
-    const xmlString = buildXmlPayload({
-      newMember,
-      relationships: nextRelationships.length > 0 ? { relationship: nextRelationships } : undefined,
-    })
-    sendToBackend(xmlString)
-submitSuggestion(treeId, {
-  type: 'add',
-  data: {
-    firstName: newMember.firstName,
-    lastName: newMember.lastName,
-    birthDate: newMember.birthDate || undefined,
-    deathDate: newMember.deathDate || undefined,
-    bio: newMember.notes || undefined,
-  },
-}).catch((error: unknown) => {
-  console.error('Failed to submit suggestion:', error)
+    submitSuggestion(treeId, {
+      type: 'add',
+      data: {
+        firstName: newMember.firstName,
+        lastName: newMember.lastName,
+        birthDate: newMember.birthDate || undefined,
+        deathDate: newMember.deathDate || undefined,
+        bio: newMember.notes || undefined,
+      },
+    }).catch((error: unknown) => {
+      console.error('Failed to submit suggestion:', error)
 })
 
     setMembers((current) => [newMember, ...current])
@@ -280,6 +306,10 @@ submitSuggestion(treeId, {
   }
 
   function handleSaveAll() {
+    if (!treeId) {
+      setNotice('The family tree is still initializing.')
+      return
+    }
     const xmlString = buildXmlPayload({
       familyTree: {
         members: { member: members },
@@ -362,6 +392,7 @@ submitSuggestion(treeId, {
             <div className="heading-count"><Users size={16} /><strong>{members.length}</strong><span>people in your tree</span></div>
           </div>
 
+          {treeError && <div className="success-banner" role="alert">{treeError}</div>}
           {notice && <div className="success-banner" role="status"><Check size={17} /> {notice}<button type="button" onClick={() => setNotice('')} aria-label="Dismiss"><X size={15} /></button></div>}
 
           <div className="content-grid">
@@ -643,7 +674,7 @@ submitSuggestion(treeId, {
              <FamilyTreeView
                members={members}
                relationships={relationships}
-               treeId={treeId}
+                treeId={treeId ?? undefined}
                onConnectMembers={handleTreeConnect}
               />
           </section>

@@ -79,6 +79,7 @@ const rootAttributes = {
 const parser = new XMLParser(parserOptions);
 const builder = new XMLBuilder(builderOptions);
 
+//---------------------------------------------------------------------------------------
 function getNextId(items: Array<{ "@_id": string }>): string {
   const maxId = items.reduce((max, item) => {
     const parsed = Number.parseInt(item["@_id"], 10);
@@ -86,6 +87,7 @@ function getNextId(items: Array<{ "@_id": string }>): string {
   }, 0);
   return String(maxId + 1);
 }
+//---------------------------------------------------------------------------------------
 
 function getTree(trees: FamilyTree[], treeID: string | number): FamilyTree | undefined {
   return trees.find((tree) => tree["@_id"] === String(treeID));
