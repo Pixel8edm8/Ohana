@@ -11,7 +11,7 @@ const config: Config = {
   displayName: 'tests',
   testEnvironment: 'node',
   rootDir: '.',
-  roots: ['<rootDir>'],
+  roots: ['<rootDir>', '<rootDir>/../src', '<rootDir>/../backend'],
   testMatch: ['**/?(*.)+(spec|test).[jt]s?(x)'],
   extensionsToTreatAsEsm: ['.ts', '.tsx', '.jsx'],
   transform: {

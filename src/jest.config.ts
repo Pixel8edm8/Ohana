@@ -7,7 +7,7 @@ const config: Config = {
   displayName: 'frontend',
   testEnvironment: 'jsdom',
   rootDir: '.',
-  roots: ['<rootDir>/../tests/src'],
+  roots: ['<rootDir>/../tests/src', '<rootDir>'],
   testMatch: ['**/?(*.)+(spec|test).[jt]s?(x)'],
   extensionsToTreatAsEsm: ['.ts', '.tsx', '.jsx'],
   transform: {
