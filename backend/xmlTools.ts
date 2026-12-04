@@ -1,9 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { XMLBuilder, XMLParser } from 'fast-xml-parser';
+import { XMLBuilder, XMLParser, type X2jOptions } from 'fast-xml-parser';
 
+// The checked-in database file. (Was backend/data/Ohana.xml, a path that
+// does not exist in the repo, so the server kept creating a fresh empty
+// file elsewhere and never read the checked-in one.)
 export const XML_PATH =
-  process.env.OHANA_XML_PATH ?? path.resolve(process.cwd(), 'backend', 'data', 'Ohana.xml');
+  process.env.OHANA_XML_PATH ?? path.resolve(process.cwd(), 'backend', 'Ohana.xml');
 
 export const DEFAULT_TREE_ID = 'default-tree';
 
@@ -20,6 +23,76 @@ export const ALLOWED_RELATION_KINDS: readonly RelationKind[] = [
   'Guardian',
   'Spouse',
 ] as const;
+
+/**
+ * Normalizes a raw kind value to one of the five allowed kinds (case
+ * insensitive, trims whitespace). Legacy labels from before the restriction
+ * map to their replacement ('Spouse / partner' -> 'Spouse',
+ * 'Ward / dependent' -> 'Ward'). Anything else returns null.
+ */
+export function normalizeRelationKind(value: unknown): RelationKind | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = value.trim();
+  const direct = ALLOWED_RELATION_KINDS.find(
+    (allowed) => allowed.toLowerCase() === cleaned.toLowerCase()
+  );
+  if (direct) return direct;
+  if (cleaned.toLowerCase() === 'spouse / partner') return 'Spouse';
+  if (cleaned.toLowerCase() === 'ward / dependent') return 'Ward';
+  return null;
+}
+
+export const INVERSE_RELATION_KIND: Record<RelationKind, RelationKind> = {
+  Parent: 'Child',
+  Child: 'Parent',
+  Guardian: 'Ward',
+  Ward: 'Guardian',
+  Spouse: 'Spouse',
+};
+
+export interface Person {
+  id: string;
+  firstName: string;
+  middlename?: string;
+  lastName: string;
+  suffix?: string;
+  preferredName?: string;
+  pronouns?: string;
+  birthDate?: string;
+  deathDate?: string;
+  isLiving: boolean;
+  notes?: string;
+  bio?: string;
+  isAdmin?: boolean;
+}
+
+export interface Relationship {
+  id: string;
+  fromId: string;
+  toId: string;
+  kind: RelationKind;
+  type: RelationKind;
+  notes?: string;
+}
+
+export type SuggestionAction =
+  | 'add-member'
+  | 'add-relationship'
+  | 'edit-member'
+  | 'delete-relationship';
+
+export type SuggestionStatus = 'pending' | 'approved' | 'rejected';
+
+export interface TreeSuggestion {
+  id: string;
+  action: SuggestionAction;
+  status: SuggestionStatus;
+  submittedBy: string;
+  createdAt: string;
+  notes?: string;
+  member?: Partial<Person>;
+  relationship?: Partial<Relationship>;
+}
 
 export interface PersonRecord {
   "@_id": string;
@@ -38,9 +111,11 @@ export interface PendingChange extends PersonFields {
 export interface FamilyTree {
   id: string;
   name?: string;
+  adminUserId?: string;
   people: Person[];
   relationships: Relationship[];
   suggestions: TreeSuggestion[];
+  pendingChanges?: PendingChange[];
 }
 
 export interface OhanaXML {
@@ -54,22 +129,12 @@ export interface PendingChangeInput {
   authorId: string;
   personId?: string | number;
   data?: PersonFields;
+  reason?: string;
 }
 
 export type ApprovalResult =
   | { status: "approved"; person?: PersonRecord }
   | { status: "not_found" };
-
-const file = new URL("Ohana.xml", import.meta?.url);
-
-async function getDatabaseFile(): Promise<URL> {
-  try {
-    await access(file);
-    return file;
-  } catch {
-    return new URL("../Ohana.xml", import.meta.url);
-  }
-}
 
 const parserOptions: X2jOptions = {
   ignoreAttributes: false,
@@ -78,19 +143,15 @@ const parserOptions: X2jOptions = {
     tagName === 'tree' ||
     tagName === 'person' ||
     tagName === 'relationship' ||
-    tagName === 'suggestion',
-});
+    tagName === 'suggestion' ||
+    tagName === 'pendingChange',
+};
 
-const builder = new XMLBuilder({
+const builderOptions = {
   ignoreAttributes: false,
   attributeNamePrefix: '@_',
   format: true,
   suppressBooleanAttributes: false,
-};
-
-const rootAttributes = {
-  "@_xmlns:xsi": "http://www.w3.org/2001/XMLSchema-instance",
-  "@_xsi:noNamespaceSchemaLocation": "OhanaXSD.xsd",
 };
 
 const parser = new XMLParser(parserOptions);
@@ -104,19 +165,124 @@ function getNextId(items: Array<{ "@_id": string }>): string {
   return String(maxId + 1);
 }
 
-function getTree(trees: FamilyTree[], treeID: string | number): FamilyTree | undefined {
-  return trees.find((tree) => tree["@_id"] === String(treeID));
+// ============================================================================
+// Normalization: the parser returns attributes as `@_x` keys and single
+// child elements as plain objects, while older files (and the checked-in
+// Ohana.xml) mix attribute and element forms. These helpers accept both.
+// ============================================================================
+
+function asString(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return undefined;
 }
 
-function getChangeFields(change: PendingChange): PersonFields {
-  const {
-    "@_id": _id,
-    "@_type": _type,
-    "@_authorId": _authorId,
-    "@_personId": _personId,
-    ...fields
-  } = change;
-  return fields;
+function asBool(value: unknown, fallback: boolean): boolean {
+  if (typeof value === 'boolean') return value;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return fallback;
+}
+
+function toArray<T>(value: T | T[] | undefined | null): T[] {
+  if (Array.isArray(value)) return value;
+  if (value === undefined || value === null) return [];
+  return [value];
+}
+
+function normalizePerson(raw: Record<string, unknown>): Person {
+  const deathDate = asString(raw.deathDate);
+  return {
+    id: asString(raw['@_id'] ?? raw.id) ?? `person-${Date.now()}`,
+    firstName: asString(raw.firstName) ?? 'Unknown',
+    middlename: asString(raw.middlename ?? raw.middleName),
+    lastName: asString(raw.lastName) ?? '',
+    suffix: asString(raw.suffix),
+    preferredName: asString(raw.preferredName),
+    pronouns: asString(raw.pronouns),
+    birthDate: asString(raw.birthDate),
+    deathDate,
+    isLiving: asBool(raw.isLiving, !deathDate),
+    notes: asString(raw.notes),
+    bio: asString(raw.bio),
+    isAdmin: asBool(raw.isAdmin, false) || undefined,
+  };
+}
+
+function normalizeRelationship(raw: Record<string, unknown>): Relationship | null {
+  const kind = normalizeRelationKind(raw.kind);
+  if (!kind) return null;
+  return {
+    id: asString(raw['@_id'] ?? raw.id) ?? `rel-${Date.now()}`,
+    fromId: asString(raw.fromId) ?? '',
+    toId: asString(raw.toId) ?? '',
+    kind,
+    type: kind,
+    notes: asString(raw.notes),
+  };
+}
+
+function normalizeSuggestion(raw: Record<string, unknown>): TreeSuggestion {
+  const action = asString(raw.action);
+  const status = asString(raw.status);
+  const member = raw.member as Record<string, unknown> | undefined;
+  const relationship = raw.relationship as Record<string, unknown> | undefined;
+  return {
+    id: asString(raw['@_id'] ?? raw.id) ?? `sug-${Date.now()}`,
+    action: (action === 'add-member' || action === 'add-relationship' || action === 'edit-member' || action === 'delete-relationship'
+      ? action
+      : 'add-member') as SuggestionAction,
+    status: (status === 'approved' || status === 'rejected' ? status : 'pending') as SuggestionStatus,
+    submittedBy: asString(raw.submittedBy) ?? 'Collaborator',
+    createdAt: asString(raw.createdAt) ?? new Date().toISOString(),
+    notes: asString(raw.notes),
+    member: member ? normalizePerson(member) : undefined,
+    relationship: relationship ? normalizeRelationship(relationship) ?? undefined : undefined,
+  };
+}
+
+function normalizePendingChange(raw: Record<string, unknown>): PendingChange {
+  const { '@_id': _id, '@_type': _type, '@_authorId': _authorId, '@_personId': _personId, ...fields } = raw;
+  const type = asString(_type);
+  const change: PendingChange = {
+    ...Object.fromEntries(
+      Object.entries(fields).map(([key, value]) => [key, asString(value) ?? value])
+    ),
+    "@_id": asString(_id) ?? `chg-${Date.now()}`,
+    "@_type": (type === 'edit' || type === 'delete' ? type : 'add') as "add" | "edit" | "delete",
+    "@_authorId": asString(_authorId) ?? 'unknown',
+  };
+  const personId = asString(_personId);
+  if (personId !== undefined) change["@_personId"] = personId;
+  return change;
+}
+
+function normalizeTree(raw: Record<string, unknown>): FamilyTree {
+  const people = toArray(
+    (raw.person ?? raw.people) as Record<string, unknown> | Record<string, unknown>[] | undefined
+  ).map(normalizePerson);
+  const relationships = toArray(
+    (raw.relationship ?? raw.relationships) as Record<string, unknown> | Record<string, unknown>[] | undefined
+  )
+    .map(normalizeRelationship)
+    .filter((r): r is Relationship => r !== null);
+  const suggestions = toArray(
+    (raw.suggestion ?? raw.suggestions) as Record<string, unknown> | Record<string, unknown>[] | undefined
+  ).map(normalizeSuggestion);
+  const pendingChanges = toArray(
+    (raw.pendingChange ?? raw.pendingChanges) as Record<string, unknown> | Record<string, unknown>[] | undefined
+  ).map(normalizePendingChange);
+
+  return {
+    id: asString(raw['@_id'] ?? raw.id) ?? DEFAULT_TREE_ID,
+    name: asString(raw['@_name'] ?? raw.name),
+    adminUserId: asString(raw['@_adminUserId'] ?? raw.adminUserId),
+    people,
+    relationships,
+    suggestions,
+    ...(pendingChanges.length > 0 ? { pendingChanges } : {}),
+  };
 }
 
 export async function readXML(filePath = XML_PATH): Promise<OhanaXML> {
@@ -131,9 +297,9 @@ export async function readXML(filePath = XML_PATH): Promise<OhanaXML> {
     }
 
     const parsed = parser.parse(xmlContent) as {
-      families?: { tree?: Record<string, unknown>[] };
+      families?: { tree?: Record<string, unknown> | Record<string, unknown>[] };
     };
-    const rawTrees = Array.isArray(parsed?.families?.tree) ? parsed.families.tree : [];
+    const rawTrees = toArray(parsed?.families?.tree);
 
     return {
       families: {
@@ -169,18 +335,22 @@ export async function writeXML(data: OhanaXML, filePath = XML_PATH): Promise<Oha
       '@_xmlns:xsi': 'http://www.w3.org/2001/XMLSchema-instance',
       '@_xsi:noNamespaceSchemaLocation': 'OhanaXSD.xsd',
       tree: data.families.tree.map((t) => ({
-        id: t.id,
-        ...(t.name ? { name: t.name } : {}),
+        '@_id': t.id,
+        ...(t.name ? { '@_name': t.name } : {}),
+        ...(t.adminUserId ? { '@_adminUserId': t.adminUserId } : {}),
         person: t.people.map((p) => ({
-          id: p.id,
+          '@_id': p.id,
           firstName: p.firstName,
+          ...(p.middlename ? { middlename: p.middlename } : {}),
           lastName: p.lastName,
+          ...(p.suffix ? { suffix: p.suffix } : {}),
           ...(p.preferredName ? { preferredName: p.preferredName } : {}),
           ...(p.pronouns ? { pronouns: p.pronouns } : {}),
           ...(p.birthDate ? { birthDate: p.birthDate } : {}),
           ...(p.deathDate ? { deathDate: p.deathDate } : {}),
           isLiving: p.isLiving,
           ...(p.notes ? { notes: p.notes } : {}),
+          ...(p.bio ? { bio: p.bio } : {}),
           ...(p.isAdmin !== undefined ? { isAdmin: p.isAdmin } : {}),
         })),
         relationship: t.relationships
@@ -188,7 +358,7 @@ export async function writeXML(data: OhanaXML, filePath = XML_PATH): Promise<Oha
           .map((r) => {
             const kind = normalizeRelationKind(r.kind)!;
             return {
-              id: r.id,
+              '@_id': r.id,
               fromId: r.fromId,
               toId: r.toId,
               kind,
@@ -197,7 +367,7 @@ export async function writeXML(data: OhanaXML, filePath = XML_PATH): Promise<Oha
             };
           }),
         suggestion: (t.suggestions ?? []).map((s) => ({
-          id: s.id,
+          '@_id': s.id,
           action: s.action,
           status: s.status,
           submittedBy: s.submittedBy,
@@ -206,6 +376,16 @@ export async function writeXML(data: OhanaXML, filePath = XML_PATH): Promise<Oha
           ...(s.member ? { member: s.member } : {}),
           ...(s.relationship ? { relationship: s.relationship } : {}),
         })),
+        pendingChange: (t.pendingChanges ?? []).map((c) => {
+          const { '@_id': id, '@_type': type, '@_authorId': authorId, '@_personId': personId, ...fields } = c;
+          return {
+            '@_id': id,
+            '@_type': type,
+            '@_authorId': authorId,
+            ...(personId !== undefined ? { '@_personId': personId } : {}),
+            ...fields,
+          };
+        }),
       })),
     },
   });
@@ -214,10 +394,38 @@ export async function writeXML(data: OhanaXML, filePath = XML_PATH): Promise<Oha
   return data;
 }
 
+/**
+ * Parses a full Ohana XML document posted to POST /api/trees/import and
+ * upserts its trees into the database file. Returns the upserted trees.
+ */
+export async function importOhanaXml(xmlText: string, filePath = XML_PATH): Promise<FamilyTree[]> {
+  const parsed = parser.parse(xmlText) as {
+    families?: { tree?: Record<string, unknown> | Record<string, unknown>[] };
+    tree?: Record<string, unknown> | Record<string, unknown>[];
+  };
+  const rawTrees = toArray(parsed?.families?.tree ?? parsed?.tree);
+  if (rawTrees.length === 0) {
+    throw new Error('Import payload contains no <tree> element.');
+  }
+  const incoming = rawTrees.map(normalizeTree);
+  const data = await readXML(filePath);
+  for (const tree of incoming) {
+    const idx = data.families.tree.findIndex((t) => t.id === tree.id);
+    if (idx !== -1) data.families.tree[idx] = tree;
+    else data.families.tree.push(tree);
+  }
+  await writeXML(data, filePath);
+  return incoming;
+}
+
+function findTree(data: OhanaXML, treeId: string | number): FamilyTree | undefined {
+  return data.families.tree.find((t) => t.id === String(treeId));
+}
+
 function resolveTree(data: OhanaXML, treeId = DEFAULT_TREE_ID): FamilyTree {
-  let tree = data.families.tree.find((t) => t.id === treeId) ?? data.families.tree[0];
+  let tree = findTree(data, treeId);
   if (!tree) {
-    tree = { id: treeId, people: [], relationships: [], suggestions: [] };
+    tree = { id: String(treeId), people: [], relationships: [], suggestions: [] };
     data.families.tree.push(tree);
   }
   return tree;
@@ -240,17 +448,13 @@ export async function isAdmin(
 }
 
 export async function addTree(
-  treeId: string,
-  name?: string,
+  adminUserId: string,
   filePath = XML_PATH
 ): Promise<FamilyTree> {
   const data = await readXML(filePath);
-  const existing = data.families.tree.find((t) => t.id === treeId);
-  if (existing) return existing;
-
   const created: FamilyTree = {
-    id: treeId,
-    name,
+    id: String(Date.now()),
+    adminUserId,
     people: [],
     relationships: [],
     suggestions: [],
@@ -355,88 +559,85 @@ export async function removePerson(
 // Minimal Additions: Relationship Deletion & Collaborator Suggestions in XML
 // ============================================================================
 
-export async function submitChange(
-  change: PendingChangeInput,
-  treeID: string | number
-): Promise<PendingChange | null> {
-  const trees = await readXML();
-  const targetTree = getTree(trees, treeID);
+export async function addRelationship(
+  relationship: Relationship,
+  treeId = DEFAULT_TREE_ID,
+  filePath = XML_PATH
+): Promise<FamilyTree | null> {
+  const kind = normalizeRelationKind(relationship.kind);
+  if (!kind) return null;
+  const data = await readXML(filePath);
+  const tree = resolveTree(data, treeId);
 
-  if (!targetTree) {
-    return null;
-  }
-
-  targetTree.pendingChanges ??= [];
-  const pendingChange: PendingChange = {
-    ...(change.data ?? {}),
-    "@_id": getNextId(targetTree.pendingChanges),
-    "@_type": change.type,
-    "@_authorId": change.authorId,
-    ...(change.personId === undefined ? {} : { "@_personId": String(change.personId) }),
+  const record: Relationship = {
+    id: relationship.id || `rel-${Date.now()}`,
+    fromId: relationship.fromId,
+    toId: relationship.toId,
+    kind,
+    type: kind,
+    notes: relationship.notes,
   };
-
-  targetTree.pendingChanges.push(pendingChange);
-  await writeXML(trees);
-  return pendingChange;
+  tree.relationships = [...tree.relationships.filter((r) => r.id !== record.id), record];
+  await writeXML(data, filePath);
+  return tree;
 }
 
-export async function getPendingChanges(
-  treeID: string | number
-): Promise<PendingChange[] | null> {
-  const trees = await readXML();
-  const targetTree = getTree(trees, treeID);
-  return targetTree ? targetTree.pendingChanges ?? [] : null;
+export async function removeRelationship(
+  match: Partial<Relationship> & { id?: string },
+  treeId = DEFAULT_TREE_ID,
+  filePath = XML_PATH
+): Promise<{ tree: FamilyTree; deletedCount: number }> {
+  const data = await readXML(filePath);
+  const tree = resolveTree(data, treeId);
+
+  const targets = tree.relationships.filter((r) => {
+    if (match.id) return r.id === match.id;
+    return (
+      r.fromId === match.fromId &&
+      r.toId === match.toId &&
+      (match.kind === undefined || r.kind === match.kind)
+    );
+  });
+
+  const idsToDelete = new Set<string>();
+  for (const target of targets) {
+    idsToDelete.add(target.id);
+    // Reciprocal link (Parent <-> Child, Guardian <-> Ward, Spouse <-> Spouse)
+    const reciprocalKind = INVERSE_RELATION_KIND[target.kind];
+    for (const rel of tree.relationships) {
+      if (
+        rel.fromId === target.toId &&
+        rel.toId === target.fromId &&
+        rel.kind === reciprocalKind
+      ) {
+        idsToDelete.add(rel.id);
+      }
+    }
+  }
+
+  const before = tree.relationships.length;
+  tree.relationships = tree.relationships.filter((r) => !idsToDelete.has(r.id));
+  const deletedCount = before - tree.relationships.length;
+  if (deletedCount > 0) {
+    await writeXML(data, filePath);
+  }
+  return { tree, deletedCount };
 }
 
-export async function approveChange(
-  changeID: string | number,
-  treeID: string | number
-): Promise<ApprovalResult> {
-  const trees = await readXML();
-  const targetTree = getTree(trees, treeID);
-  const change = targetTree?.pendingChanges?.find(
-    (item) => item["@_id"] === String(changeID)
-  );
+export async function addSuggestion(
+  suggestion: TreeSuggestion,
+  treeId = DEFAULT_TREE_ID,
+  filePath = XML_PATH
+): Promise<FamilyTree> {
+  const data = await readXML(filePath);
+  const tree = resolveTree(data, treeId);
 
-  if (!targetTree || !change) {
-    return { status: "not_found" };
-  }
-
-  if (change["@_type"] === "add") {
-    targetTree.person ??= [];
-    const person: PersonRecord = {
-      ...getChangeFields(change),
-      "@_id": getNextId(targetTree.person),
-    };
-    targetTree.person.push(person);
-    targetTree.pendingChanges = targetTree.pendingChanges.filter(
-      (item) => item["@_id"] !== change["@_id"]
-    );
-    await writeXML(trees);
-    return { status: "approved", person };
-  }
-
-  const person = targetTree.person?.find(
-    (item) => item["@_id"] === change["@_personId"]
-  );
-
-  if (!person) {
-    return { status: "not_found" };
-  }
-
-  if (change["@_type"] === "edit") {
-    Object.assign(person, getChangeFields(change));
-  } else {
-    targetTree.person = targetTree.person!.filter(
-      (item) => item["@_id"] !== change["@_personId"]
-    );
-  }
-
-  targetTree.pendingChanges = targetTree.pendingChanges.filter(
-    (item) => item["@_personId"] !== change["@_personId"]
-  );
-  await writeXML(trees);
-  return { status: "approved", ...(change["@_type"] === "edit" ? { person } : {}) };
+  tree.suggestions = [
+    ...tree.suggestions.filter((s) => s.id !== suggestion.id),
+    suggestion,
+  ];
+  await writeXML(data, filePath);
+  return tree;
 }
 
 export async function reviewSuggestion(
@@ -458,7 +659,9 @@ export async function reviewSuggestion(
       const person: Person = {
         id: suggestion.member.id ?? `person-${Date.now()}`,
         firstName: suggestion.member.firstName ?? 'Unknown',
+        middlename: suggestion.member.middlename,
         lastName: suggestion.member.lastName ?? '',
+        suffix: suggestion.member.suffix,
         preferredName: suggestion.member.preferredName,
         pronouns: suggestion.member.pronouns,
         birthDate: suggestion.member.birthDate,
@@ -502,4 +705,121 @@ export async function reviewSuggestion(
 
   await writeXML(data, filePath);
   return tree;
+}
+
+// ============================================================================
+// Collaborator change proposals (PendingChange flow used by
+// POST /api/trees/:treeId/changes). Stored on the tree in Ohana.xml.
+// ============================================================================
+
+function getChangeFields(change: PendingChange): PersonFields {
+  const {
+    "@_id": _id,
+    "@_type": _type,
+    "@_authorId": _authorId,
+    "@_personId": _personId,
+    ...fields
+  } = change;
+  return fields;
+}
+
+export async function submitChange(
+  change: PendingChangeInput,
+  treeId: string | number,
+  filePath = XML_PATH
+): Promise<PendingChange | null> {
+  const data = await readXML(filePath);
+  const tree = resolveTree(data, String(treeId));
+
+  tree.pendingChanges ??= [];
+  const pendingChange: PendingChange = {
+    ...(change.data ?? {}),
+    "@_id": getNextId(tree.pendingChanges),
+    "@_type": change.type,
+    "@_authorId": change.authorId,
+    ...(change.personId === undefined ? {} : { "@_personId": String(change.personId) }),
+  };
+
+  tree.pendingChanges.push(pendingChange);
+  await writeXML(data, filePath);
+  return pendingChange;
+}
+
+export async function getPendingChanges(
+  treeId: string | number,
+  filePath = XML_PATH
+): Promise<PendingChange[] | null> {
+  const data = await readXML(filePath);
+  const tree = findTree(data, treeId);
+  return tree ? tree.pendingChanges ?? [] : null;
+}
+
+export async function approveChange(
+  changeId: string | number,
+  treeId: string | number,
+  filePath = XML_PATH
+): Promise<ApprovalResult> {
+  const data = await readXML(filePath);
+  const tree = findTree(data, treeId);
+  const change = tree?.pendingChanges?.find(
+    (item) => item["@_id"] === String(changeId)
+  );
+
+  if (!tree || !change) {
+    return { status: "not_found" };
+  }
+
+  if (change["@_type"] === "add") {
+    const person: Person = {
+      ...(getChangeFields(change) as unknown as Partial<Person>),
+      id: `person-${Date.now()}`,
+      firstName: asString(change.firstName) ?? 'Unknown',
+      lastName: asString(change.lastName) ?? '',
+      isLiving: asBool(change.isLiving, !change.deathDate),
+    };
+    tree.people.push(person);
+    tree.pendingChanges = tree.pendingChanges.filter(
+      (item) => item["@_id"] !== change["@_id"]
+    );
+    await writeXML(data, filePath);
+    return { status: "approved", person: { "@_id": person.id, ...getChangeFields(change) } };
+  }
+
+  const person = tree.people.find((item) => item.id === change["@_personId"]);
+
+  if (!person) {
+    return { status: "not_found" };
+  }
+
+  if (change["@_type"] === "edit") {
+    Object.assign(person, getChangeFields(change), { id: person.id });
+  } else {
+    tree.people = tree.people.filter((item) => item.id !== change["@_personId"]);
+    tree.relationships = tree.relationships.filter(
+      (r) => r.fromId !== change["@_personId"] && r.toId !== change["@_personId"]
+    );
+  }
+
+  tree.pendingChanges = tree.pendingChanges.filter(
+    (item) => item["@_id"] !== change["@_id"]
+  );
+  await writeXML(data, filePath);
+  return { status: "approved", ...(change["@_type"] === "edit" ? { person: { "@_id": person.id, ...getChangeFields(change) } } : {}) };
+}
+
+export async function rejectChange(
+  changeId: string | number,
+  treeId: string | number,
+  filePath = XML_PATH
+): Promise<boolean> {
+  const data = await readXML(filePath);
+  const tree = findTree(data, treeId);
+  if (!tree?.pendingChanges) return false;
+  const before = tree.pendingChanges.length;
+  tree.pendingChanges = tree.pendingChanges.filter(
+    (item) => item["@_id"] !== String(changeId)
+  );
+  if (tree.pendingChanges.length === before) return false;
+  await writeXML(data, filePath);
+  return true;
 }

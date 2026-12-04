@@ -1,11 +1,16 @@
 export type RelationKind = 'Parent' | 'Child' | 'Ward' | 'Guardian' | 'Spouse';
 
-export type RelationType = RelationKind | (string & {});
+// With the five-kind restriction, a relationship's type is always its kind.
+// (The old open-ended type — Biological, Adoptive, Step, Foster, ... — is
+// gone; the server overwrites `type` with `kind` on every write.)
+export type RelationType = RelationKind;
 
 export interface Member {
   id: string;
   firstName: string;
+  middlename?: string;
   lastName: string;
+  suffix?: string;
   preferredName?: string;
   pronouns?: string;
   birthDate?: string;

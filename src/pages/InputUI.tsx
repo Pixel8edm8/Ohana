@@ -4,61 +4,29 @@ import {
   GitBranch, Link2, Plus, Search, Trash2,
   Users, UserRound, X,
 } from 'lucide-react'
-import XMLBuilder from 'fast-xml-builder'
-import { addTree, sendToBackend, submitSuggestion } from '../api'
+import type { Connection } from '@xyflow/react'
+import { addTree, addPersonToTree, addRelationshipToTree, deletePersonFromTree, fetchFamilyDatabaseData } from '../api'
 import { FamilyTreeView } from './FamilyTreeView'
-import type { Member, Relationship, RelationKind, RelationType } from '../types/family'
+import type { Member, Relationship, RelationKind } from '../types/family'
 
 type RelationshipDraft = {
   id: string
   personId: string
   kind: RelationKind | ''
-  type: RelationType
 }
 
-const MEMBER_KEY = 'ohana-family-members-v1'
-const RELATION_KEY = 'ohana-family-relationships-v1'
-
-const xmlBuilder = new XMLBuilder({
-  format: true,
-  ignoreAttributes: false,
-})
-function buildXmlPayload(data: Record<string, unknown>): string | null {
-  return xmlBuilder.build({
-    '?xml': { '@_version': '1.0', '@_encoding': 'UTF-8' },
-    ...data,
-  })
-}
-
+// The only relationship kinds the tree supports. A relationship's `type` is
+// always its kind; the old Biological/Adoptive/Step/... distinction is gone.
 const relationKinds: RelationKind[] = [
-  'Parent', 'Child', 'Sibling', 'Spouse / partner', 'Grandparent', 'Grandchild',
-  'Aunt / uncle', 'Niece / nephew', 'Cousin', 'Guardian', 'Ward / dependent',
-]
-const relationTypes: RelationType[] = [
-  'Biological', 'Adoptive', 'Step', 'Foster', 'Legal guardian', 'Chosen family', 'In-law',
+  'Parent', 'Child', 'Ward', 'Guardian', 'Spouse',
 ]
 
 const inverseKind: Record<RelationKind, RelationKind> = {
   Parent: 'Child',
   Child: 'Parent',
-  Sibling: 'Sibling',
-  'Spouse / partner': 'Spouse / partner',
-  Grandparent: 'Grandchild',
-  Grandchild: 'Grandparent',
-  'Aunt / uncle': 'Niece / nephew',
-  'Niece / nephew': 'Aunt / uncle',
-  Cousin: 'Cousin',
-  Guardian: 'Ward / dependent',
-  'Ward / dependent': 'Guardian',
-}
-
-function readStored<T,>(key: string, fallback: T): T {
-  try {
-    const value = localStorage.getItem(key)
-    return value ? (JSON.parse(value) as T) : fallback
-  } catch {
-    return fallback
-  }
+  Ward: 'Guardian',
+  Guardian: 'Ward',
+  Spouse: 'Spouse',
 }
 
 function makeId() {
@@ -89,68 +57,19 @@ function getTodayDate() {
   return `${year}-${month}-${day}`
 }
 
-function getBiologicalAncestors(
-  personId: string,
-  relationships: Relationship[]
-) {
-  const ancestors = new Map<string, number>()
-  const queue = [{ id: personId, distance: 0 }]
-
-  while (queue.length > 0) {
-    const current = queue.shift()!
-
-    const parents = relationships.filter(
-      (r) =>
-        r.toId === current.id &&
-        r.kind === 'Parent' &&
-        r.type === 'Biological'
-    )
-
-    parents.forEach((parent) => {
-      if (!ancestors.has(parent.fromId)) {
-        const distance = current.distance + 1
-        ancestors.set(parent.fromId, distance)
-        queue.push({ id: parent.fromId, distance })
-      }
-    })
-  }
-
-  return ancestors
-}
-
-function hasMarriageConflict(
-  firstId: string,
-  secondId: string,
-  relationships: Relationship[]
-) {
-  const first = getBiologicalAncestors(firstId, relationships)
-  const second = getBiologicalAncestors(secondId, relationships)
-
-  // Direct ancestors or descendants
-  if (first.has(secondId) || second.has(firstId)) return true
-
-  // Shared parent or grandparent
-  for (const [ancestor, distance] of first) {
-    const otherDistance = second.get(ancestor)
-
-    if (otherDistance !== undefined && distance <= 2 && otherDistance <= 2) {
-      return true
-    }
-  }
-
-  return false
-}
-
 function InputUI() {
-  const [members, setMembers] = useState<Member[]>(() => readStored(MEMBER_KEY, []))
-  const [relationships, setRelationships] = useState<Relationship[]>(() => readStored(RELATION_KEY, []))
+  // Members and relationships live in Ohana.xml on the backend. They are
+  // loaded once on mount and re-fetched after every save; nothing is kept
+  // in localStorage anymore.
+  const [members, setMembers] = useState<Member[]>([])
+  const [relationships, setRelationships] = useState<Relationship[]>([])
   const [formMode, setFormMode] = useState<'add' | 'connect'>('add')
   const [connectFromId, setConnectFromId] = useState('')
   const [connectToId, setConnectToId] = useState('')
   const [connectKind, setConnectKind] = useState<RelationKind | ''>('')
-  const [connectType, setConnectType] = useState<RelationType>('Biological')
   const connectKindSelectRef = useRef<HTMLSelectElement | null>(null)
   const [treeId, setTreeId] = useState<string | null>(null)
+  const [refreshToken, setRefreshToken] = useState(0)
 
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
@@ -162,7 +81,7 @@ function InputUI() {
   const [deathDate, setDeathDate] = useState('')
   const [notes, setNotes] = useState('')
   const [links, setLinks] = useState<RelationshipDraft[]>([
-    { id: makeId(), personId: '', kind: '', type: 'Biological' },
+    { id: makeId(), personId: '', kind: '' },
   ])
   const [search, setSearch] = useState('')
   const [activeTab, setActiveTab] = useState<'all' | 'living' | 'deceased'>('all')
@@ -172,28 +91,39 @@ function InputUI() {
 
   useEffect(() => {
     let cancelled = false
-    const savedId = localStorage.getItem('ohana-family-tree-id-v1')
 
-    if (savedId && /^\d+$/.test(savedId)) {
-      setTreeId(savedId)
-      return () => {
-        cancelled = true
-      }
-    }
+    // The tree id lives in the URL (?treeId=...), so a refresh or a shared
+    // link reopens the same tree instead of starting a new empty one. With
+    // no id in the URL, create a backend tree and record its id in the URL.
+    const params = new URLSearchParams(window.location.search)
+    const existingId = params.get('treeId')
+    const start =
+      existingId && /^\d+$/.test(existingId)
+        ? Promise.resolve({ id: Number(existingId) })
+        : addTree().then((tree) => {
+            const url = new URL(window.location.href)
+            url.searchParams.set('treeId', String(tree.id))
+            window.history.replaceState(null, '', url)
+            return tree
+          })
 
-    localStorage.removeItem('ohana-family-tree-id-v1')
-
-    addTree()
-      .then((tree) => {
+    start
+      .then(async (tree) => {
         if (cancelled) return
-
         const backendTreeId = String(tree.id)
-        localStorage.setItem('ohana-family-tree-id-v1', backendTreeId)
         setTreeId(backendTreeId)
+        try {
+          const data = await fetchFamilyDatabaseData(backendTreeId)
+          if (cancelled) return
+          setMembers(data.members)
+          setRelationships(data.relationships)
+        } catch (error: unknown) {
+          if (cancelled) return
+          setTreeError(error instanceof Error ? error.message : 'Could not load the family tree.')
+        }
       })
       .catch((error: unknown) => {
         if (cancelled) return
-
         setTreeError(error instanceof Error ? error.message : 'Could not create the family tree.')
       })
 
@@ -202,13 +132,15 @@ function InputUI() {
     }
   }, [])
 
-  useEffect(() => {
-    localStorage.setItem(MEMBER_KEY, JSON.stringify(members))
-  }, [members])
-
-  useEffect(() => {
-    localStorage.setItem(RELATION_KEY, JSON.stringify(relationships))
-  }, [relationships])
+  /** Re-reads the tree from the backend after a save, so the form, the
+   * directory, and the tree view all show the same saved data. */
+  async function refreshFromBackend() {
+    if (!treeId) return
+    const data = await fetchFamilyDatabaseData(treeId)
+    setMembers(data.members)
+    setRelationships(data.relationships)
+    setRefreshToken((n) => n + 1)
+  }
 
   const memberById = useMemo(
     () => new Map(members.map((member) => [member.id, member])),
@@ -232,7 +164,7 @@ function InputUI() {
   }
 
   function addLinkRow() {
-    setLinks((current) => [...current, { id: makeId(), personId: '', kind: '', type: 'Biological' }])
+    setLinks((current) => [...current, { id: makeId(), personId: '', kind: '' }])
   }
 
   function removeLinkRow(id: string) {
@@ -249,16 +181,15 @@ function InputUI() {
     setIsLiving(true)
     setDeathDate('')
     setNotes('')
-    setLinks([{ id: makeId(), personId: '', kind: '', type: 'Biological' }])
+    setLinks([{ id: makeId(), personId: '', kind: '' }])
   }
 
   // Triggered when dragging a connection between two nodes in FamilyTreeView
-  function handleTreeConnect(sourceId: string, targetId: string) {
+  function handleTreeConnect(connection: Connection) {
     setFormMode('connect')
-    setConnectFromId(sourceId)
-    setConnectToId(targetId)
+    setConnectFromId(connection.source ?? '')
+    setConnectToId(connection.target ?? '')
     setConnectKind('')
-    setConnectType('Biological')
 
     document.getElementById('member-form-card')?.scrollIntoView({ behavior: 'smooth' })
     window.setTimeout(() => {
@@ -266,7 +197,7 @@ function InputUI() {
     }, 350)
   }
 
-  function handleConnectSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleConnectSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!treeId) {
       setNotice('The family tree is still initializing.')
@@ -277,70 +208,56 @@ function InputUI() {
     const fromMember = memberById.get(connectFromId)
     const toMember = memberById.get(connectToId)
     if (!fromMember || !toMember) return
-    if (
-  connectKind === 'Spouse / partner' &&
-  hasMarriageConflict(connectFromId, connectToId, relationships)
-) {
-  setNotice(
-    'Marriage is not allowed between close biological relatives.'
-  )
-  return
-}
 
     const kind = connectKind as RelationKind
-      const alreadyExists = relationships.some(
-    (relationship) =>
-      relationship.type === connectType &&
-      (
-      (
-        relationship.fromId === connectFromId &&
-        relationship.toId === connectToId &&
-        relationship.kind === kind
-      ) ||
-      (
-        relationship.fromId === connectToId &&
-        relationship.toId === connectFromId &&
-        relationship.kind === inverseKind[kind]
-      )
+    const alreadyExists = relationships.some(
+      (relationship) =>
+        (relationship.fromId === connectFromId &&
+          relationship.toId === connectToId &&
+          relationship.kind === kind) ||
+        (relationship.fromId === connectToId &&
+          relationship.toId === connectFromId &&
+          relationship.kind === inverseKind[kind])
     )
-)
 
-  if (alreadyExists) {
-  setNotice('This relationship already exists.')
-  return
-}
-    const nextRelationships: Relationship[] = [
-      {
-        id: makeId(),
-        fromId: connectFromId,
-        toId: connectToId,
-        kind,
-        type: connectType,
-        notes: '',
-      },
-      {
-        id: makeId(),
-        fromId: connectToId,
-        toId: connectFromId,
-        kind: inverseKind[kind],
-        type: connectType,
-        notes: '',
-      },
-    ]
+    if (alreadyExists) {
+      setNotice('This relationship already exists.')
+      return
+    }
 
-    const xmlString = buildXmlPayload({
-      relationships: { relationship: nextRelationships },
-    })
-      sendToBackend(xmlString)
+    // Both directions are stored, so the tree can be walked either way.
+    const forward: Relationship = {
+      id: makeId(),
+      fromId: connectFromId,
+      toId: connectToId,
+      kind,
+      type: kind,
+      notes: '',
+    }
+    const backward: Relationship = {
+      id: makeId(),
+      fromId: connectToId,
+      toId: connectFromId,
+      kind: inverseKind[kind],
+      type: inverseKind[kind],
+      notes: '',
+    }
 
-    setRelationships((current) => [...current, ...nextRelationships])
+    try {
+      await addRelationshipToTree(treeId, forward)
+      await addRelationshipToTree(treeId, backward)
+      await refreshFromBackend()
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not save the connection.')
+      return
+    }
     setConnectKind('')
     setFormMode('add')
     setNotice(`Connected ${fullName(fromMember)} and ${fullName(toMember)}.`)
     window.setTimeout(() => setNotice(''), 4500)
   }
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!treeId) {
       setNotice('The family tree is still initializing.')
@@ -351,92 +268,72 @@ function InputUI() {
     if (!cleanFirst || !cleanLast) return
     const today = getTodayDate()
 
-if (birthDate && birthDate > today) {
-  setNotice('Date of birth cannot be in the future.')
-  return
-}
+    if (birthDate && birthDate > today) {
+      setNotice('Date of birth cannot be in the future.')
+      return
+    }
 
-if (!isLiving && deathDate) {
-  if (deathDate > today) {
-    setNotice('Date of passing cannot be in the future.')
-    return
-  }
+    if (!isLiving && deathDate) {
+      if (deathDate > today) {
+        setNotice('Date of passing cannot be in the future.')
+        return
+      }
 
-  if (birthDate && deathDate < birthDate) {
-    setNotice('Date of passing cannot be before the date of birth.')
-    return
-  }
-}
+      if (birthDate && deathDate < birthDate) {
+        setNotice('Date of passing cannot be before the date of birth.')
+        return
+      }
+    }
 
     const newMember: Member = {
       id: makeId(),
       firstName: cleanFirst,
       lastName: cleanLast,
       suffix: suffix || undefined,
-      preferredName: preferredName.trim(),
-      pronouns: pronouns.trim(),
-      birthDate,
-      deathDate: isLiving ? '' : deathDate,
+      preferredName: preferredName.trim() || undefined,
+      pronouns: pronouns.trim() || undefined,
+      birthDate: birthDate || undefined,
+      deathDate: isLiving ? undefined : deathDate || undefined,
       isLiving,
-      notes: notes.trim(),
-      createdAt: new Date().toISOString(),
+      notes: notes.trim() || undefined,
     }
 
-    const nextRelationships: Relationship[] = []
-    links.forEach((link) => {
-      if (!link.personId || !link.kind) return
-      const kind = link.kind as RelationKind
-      nextRelationships.push({
-        id: makeId(), fromId: newMember.id, toId: link.personId,
-        kind, type: link.type, notes: '',
-      })
-      nextRelationships.push({
-        id: makeId(), fromId: link.personId, toId: newMember.id,
-        kind: inverseKind[kind], type: link.type, notes: '',
-      })
-    })
-
-    submitSuggestion(treeId, {
-      type: 'add',
-      data: {
-        firstName: newMember.firstName,
-        lastName: newMember.lastName,
-        birthDate: newMember.birthDate || undefined,
-        deathDate: newMember.deathDate || undefined,
-        bio: newMember.notes || undefined,
-      },
-    }).catch((error: unknown) => {
-      console.error('Failed to submit suggestion:', error)
-})
-
-    setMembers((current) => [newMember, ...current])
-    setRelationships((current) => [...current, ...nextRelationships])
+    try {
+      const savedMember = await addPersonToTree(treeId, newMember)
+      for (const link of links) {
+        if (!link.personId || !link.kind) continue
+        const kind = link.kind as RelationKind
+        await addRelationshipToTree(treeId, {
+          id: makeId(), fromId: savedMember.id, toId: link.personId,
+          kind, type: kind, notes: '',
+        })
+        await addRelationshipToTree(treeId, {
+          id: makeId(), fromId: link.personId, toId: savedMember.id,
+          kind: inverseKind[kind], type: inverseKind[kind], notes: '',
+        })
+      }
+      await refreshFromBackend()
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not save the family member.')
+      return
+    }
     resetForm()
     setNotice(`${fullName(newMember)} was added to your family.`)
     window.setTimeout(() => setNotice(''), 4500)
   }
 
-  function handleSaveAll() {
-    if (!treeId) {
-      setNotice('The family tree is still initializing.')
-      return
-    }
-    const xmlString = buildXmlPayload({
-      familyTree: {
-        members: { member: members },
-        relationships: { relationship: relationships },
-      },
-    })
-    sendToBackend(xmlString)
-  }
-
-  function deleteMember(memberId: string) {
+  async function deleteMember(memberId: string) {
     const member = memberById.get(memberId)
     if (!member) return
     const confirmed = window.confirm(`Remove ${fullName(member)} and their relationship links?`)
     if (!confirmed) return
-    setMembers((current) => current.filter((item) => item.id !== memberId))
-    setRelationships((current) => current.filter((item) => item.fromId !== memberId && item.toId !== memberId))
+    if (!treeId) return
+    try {
+      await deletePersonFromTree(treeId, memberId)
+      await refreshFromBackend()
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not remove the family member.')
+    }
   }
 
   function relationshipsFor(memberId: string) {
@@ -590,25 +487,11 @@ if (!isLiving && deathDate) {
                       </div>
                     </label>
 
-                    <label className="field relation-type-field">
-                      <span>Connection type</span>
-                      <div className="select-wrap">
-                        <select
-                          value={connectType}
-                          onChange={(e) => setConnectType(e.target.value as RelationType)}
-                        >
-                          {relationTypes.map((type) => (
-                            <option value={type} key={type}>{type}</option>
-                          ))}
-                        </select>
-                        <ChevronDown size={15} />
-                      </div>
-                    </label>
                   </div>
 
                   {fromPerson && toPerson && connectKind && (
                     <div className="relationship-preview">
-                      <Link2 size={14} /> {fullName(fromPerson)} is <b>{connectKind.toLowerCase()}</b> of {fullName(toPerson)} <span>· {connectType}</span>
+                      <Link2 size={14} /> {fullName(fromPerson)} is <b>{connectKind.toLowerCase()}</b> of {fullName(toPerson)}
                     </div>
                   )}
 
@@ -700,15 +583,9 @@ if (!isLiving && deathDate) {
                                 {relationKinds.map((kind) => <option value={kind} key={kind}>{kind}</option>)}
                               </select><ChevronDown size={15} /></div>
                             </label>
-                            <label className="field relation-type-field">
-                              <span>Connection type</span>
-                              <div className="select-wrap"><select value={link.type} onChange={(event) => updateLink(link.id, 'type', event.target.value)}>
-                                {relationTypes.map((type) => <option value={type} key={type}>{type}</option>)}
-                              </select><ChevronDown size={15} /></div>
-                            </label>
                           </div>
                           {link.kind && link.personId && (
-                            <div className="relationship-preview"><Link2 size={14} /> {firstName.trim() || 'This person'} is <b>{link.kind.toLowerCase()}</b> of {memberById.get(link.personId) ? fullName(memberById.get(link.personId)!) : 'the selected person'} <span>· {link.type}</span></div>
+                            <div className="relationship-preview"><Link2 size={14} /> {firstName.trim() || 'This person'} is <b>{link.kind.toLowerCase()}</b> of {memberById.get(link.personId) ? fullName(memberById.get(link.personId)!) : 'the selected person'}</div>
                           )}
                         </div>
                       ))}
@@ -748,13 +625,6 @@ if (!isLiving && deathDate) {
               <div className="footer-actions">
                 <div className="directory-count">{members.length} {members.length === 1 ? 'person' : 'people'}</div>
               </div>
-              <button
-                type="button"
-                className="button-primary"
-                onClick={handleSaveAll}
-              >
-                Save your changes
-              </button>
             </div>
             <div className="directory-toolbar">
               <div className="search-box"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search family members" /></div>
@@ -795,9 +665,8 @@ if (!isLiving && deathDate) {
               Drag from one persons handle to another to define a relationship between them.
             </p>
              <FamilyTreeView
-               members={members}
-               relationships={relationships}
-                treeId={treeId ?? undefined}
+               treeId={treeId ?? undefined}
+               refreshToken={refreshToken}
                onConnectMembers={handleTreeConnect}
               />
           </section>
