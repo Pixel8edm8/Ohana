@@ -104,6 +104,7 @@ export const GenealogyEdge: React.FC<EdgeProps> = ({
             position: 'absolute',
             transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
             pointerEvents: 'all',
+            zIndex: 5,
             width: '28px',
             height: '28px',
             borderRadius: '9999px',

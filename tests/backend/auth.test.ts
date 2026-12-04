@@ -82,6 +82,24 @@ test('the creator owns the tree they create, and one owner can own many trees', 
   }
 });
 
+test('GET /api/trees lists every tree with counts and ownership', async () => {
+  const first = await req('POST', '/api/trees', 'owner-token');
+  const second = await req('POST', '/api/trees', 'other-token');
+  const firstId = String((first.json as { id: string }).id);
+  const secondId = String((second.json as { id: string }).id);
+  await req('POST', `/api/trees/${firstId}/people`, 'owner-token', { firstName: 'Al', lastName: 'A' });
+
+  const listed = await req('GET', '/api/trees', 'owner-token');
+  expect(listed.status).toBe(200);
+  const trees = listed.json as unknown as Array<{ id: string; memberCount: number; pendingCount: number; isOwner: boolean }>;
+  const mine = trees.find((t) => t.id === firstId);
+  const theirs = trees.find((t) => t.id === secondId);
+  expect(mine).toMatchObject({ memberCount: 1, pendingCount: 0, isOwner: true });
+  expect(theirs).toMatchObject({ memberCount: 0, pendingCount: 0, isOwner: false });
+  // No member data leaks into the list.
+  expect(JSON.stringify(listed.json)).not.toContain('Al');
+});
+
 test('an unsigned caller may work an unclaimed tree but never a claimed one', async () => {
   const created = await req('POST', '/api/trees');
   expect(created.status).toBe(201);

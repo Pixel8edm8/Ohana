@@ -1,6 +1,7 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import type { Member, PendingChange } from '../types/family';
+import { describeChangeDiff } from '../utils/suggestionDiff';
 
 // Set-asides are keyed by content, not by their index in <pendingChanges>:
 // approving or denying one suggestion shifts every later index, so an
@@ -22,38 +23,6 @@ export function changeKey(change: PendingChange): string {
   return [change.type, change.personId ?? '', ...fields].join('|');
 }
 
-function memberName(member: Member | undefined, fallback: string): string {
-  if (!member) return fallback;
-  const name = `${member.firstName ?? ''} ${member.middleName ?? ''} ${member.lastName ?? ''}`.replace(/\s+/g, ' ').trim();
-  return name || fallback;
-}
-
-function describeChange(change: PendingChange, members: Member[]): { title: string; details: string[] } {
-  const target = change.personId ? members.find((m) => m.id === change.personId) : undefined;
-  const proposedName = [change.firstName, change.middleName, change.lastName].filter(Boolean).join(' ');
-  const details: string[] = [];
-  if (change.pronouns) details.push(`Pronouns: ${change.pronouns}`);
-  if (change.birthDate) details.push(`Born ${change.birthDate}`);
-  if (change.deathDate) details.push(`Died ${change.deathDate}`);
-  if (change.bio) details.push(change.bio);
-  if (change.parent1ID || change.parent2ID) {
-    const parents = [change.parent1ID, change.parent2ID]
-      .filter(Boolean)
-      .map((id) => memberName(members.find((m) => m.id === id), `Person ${id}`));
-    if (parents.length > 0) details.push(`Parent: ${parents.join(', ')}`);
-  }
-  if (change.spouseID) {
-    details.push(`Spouse: ${memberName(members.find((m) => m.id === change.spouseID), `Person ${change.spouseID}`)}`);
-  }
-  if (change.type === 'add') {
-    return { title: `Add ${proposedName || 'a new person'}`, details };
-  }
-  if (change.type === 'edit') {
-    return { title: `Edit ${memberName(target, `person ${change.personId ?? ''}`)}`, details };
-  }
-  return { title: `Remove ${memberName(target, `person ${change.personId ?? ''}`)}`, details: [] };
-}
-
 export interface SuggestionsOverlayProps {
   /** Set-aside suggestions that are still pending. */
   changes: PendingChange[];
@@ -62,6 +31,8 @@ export interface SuggestionsOverlayProps {
   /** Take a suggestion off the set-aside list (it stays pending on the tree). */
   onRemove: (change: PendingChange) => void;
   onClose: () => void;
+  /** Heading shown above the list (defaults to the set-aside wording). */
+  title?: string;
 }
 
 // Full-screen overlay over the whole editor, dedicated to the suggestions
@@ -73,6 +44,7 @@ export const SuggestionsOverlay: React.FC<SuggestionsOverlayProps> = ({
   onDecide,
   onRemove,
   onClose,
+  title = 'Suggestions set aside',
 }) => {
   return (
     <div
@@ -108,7 +80,7 @@ export const SuggestionsOverlay: React.FC<SuggestionsOverlayProps> = ({
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
           <div>
-            <h2 style={{ margin: 0, fontSize: 20 }}>Suggestions set aside</h2>
+            <h2 style={{ margin: 0, fontSize: 20 }}>{title}</h2>
             <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748b' }}>
               These are still waiting for a decision. Approve or deny them here, or take one off this list to leave it on the tree for later.
             </p>
@@ -128,7 +100,7 @@ export const SuggestionsOverlay: React.FC<SuggestionsOverlayProps> = ({
         ) : (
           <ul style={{ listStyle: 'none', margin: '20px 0 0', padding: 0, display: 'flex', flexDirection: 'column', gap: 12 }}>
             {changes.map((change) => {
-              const { title, details } = describeChange(change, members);
+              const { title, rows } = describeChangeDiff(change, members);
               const isRemoval = change.type === 'delete';
               return (
                 <li
@@ -141,9 +113,16 @@ export const SuggestionsOverlay: React.FC<SuggestionsOverlayProps> = ({
                   }}
                 >
                   <div style={{ fontSize: 14, fontWeight: 700 }}>{title}</div>
-                  {details.length > 0 && (
-                    <div style={{ marginTop: 4, fontSize: 12.5, color: '#334155' }}>
-                      {details.join(' · ')}
+                  {rows.length > 0 && (
+                    <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      {rows.map((row) => (
+                        <div key={row.label} style={{ fontSize: 12.5, color: '#334155' }}>
+                          <span style={{ color: '#64748b' }}>{row.label}: </span>
+                          <span>{row.from}</span>
+                          <span style={{ color: '#64748b' }}> → </span>
+                          <span style={{ fontWeight: 600 }}>{row.to}</span>
+                        </div>
+                      ))}
                     </div>
                   )}
                   <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>

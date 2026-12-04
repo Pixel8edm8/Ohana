@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowRight, BookOpen, Check, ChevronDown,
-  GitBranch, Link2, Pencil, Plus, Search, Trash2,
+  GitBranch, Link2, Pencil, Plus, Search, Share2, Trash2,
   Users, UserRound, X,
 } from 'lucide-react'
 import type { Connection } from '@xyflow/react'
 import { addTree, addPersonToTree, addRelationshipToTree, approveChange, deletePersonFromTree, fetchFamilyDatabaseData, fetchPendingChanges, rejectChange, updatePersonInTree } from '../api'
+import { clearIdToken, getProfile, isTokenExpired, signOut, type GoogleProfile } from '../auth'
 import { FamilyTreeView } from './FamilyTreeView'
 import { SuggestionsOverlay, changeKey } from '../components/SuggestionsOverlay'
+import { TreeManager } from '../components/TreeManager'
 import { isLivingMember, type Member, type PendingChange, type Relationship, type RelationKind } from '../types/family'
 
 type RelationshipDraft = {
@@ -95,23 +97,82 @@ function InputUI() {
   const [isOwner, setIsOwner] = useState(false)
   const [setAside, setSetAside] = useState<PendingChange[]>([])
   const [suggestionsOpen, setSuggestionsOpen] = useState(false)
+  // When a directory card's "Suggestion waiting" link is clicked, the
+  // overlay opens on just that person's pending suggestions instead of
+  // the set-aside list (null = set-aside list).
+  const [pendingReviewChanges, setPendingReviewChanges] = useState<PendingChange[] | null>(null)
   // The person being edited in the add form (null = adding a new person).
   const [editingId, setEditingId] = useState<string | null>(null)
+  // The tree manager (all the caller's trees) shows instead of the editor
+  // when /input opens with no tree in the URL — opening it used to create
+  // a brand-new empty tree every time.
+  const [showManager, setShowManager] = useState(false)
+  // The signed-in Google profile (name, picture, expiry) from the ID
+  // token; null when signed out or the token is gone.
+  const [profile, setProfile] = useState<GoogleProfile | null>(null)
+
+  // Read the profile once on mount. An expired token is cleared on sight
+  // (ID tokens live about an hour) so the UI offers sign-in again.
+  useEffect(() => {
+    const current = getProfile()
+    if (current && isTokenExpired(current)) {
+      clearIdToken()
+      setProfile(null)
+    } else {
+      setProfile(current)
+    }
+  }, [])
+
+  // Load one tree's data (members, relationships, ownership, pending
+  // suggestions) — used by the mount effect and by the tree manager.
+  async function loadTreeData(backendTreeId: string) {
+    const data = await fetchFamilyDatabaseData(backendTreeId)
+    setMembers(data.members)
+    setRelationships(data.relationships)
+    setIsOwner(data.isOwner === true)
+    setPendingChanges(await fetchPendingChanges(backendTreeId))
+  }
+
+  // Open a tree from the manager: load it, record it in the URL, and
+  // swap the manager for the editor.
+  async function openTreeFromManager(backendTreeId: string) {
+    const url = new URL(window.location.href)
+    url.searchParams.set('treeId', backendTreeId)
+    url.searchParams.delete('new')
+    window.history.replaceState(null, '', url)
+    setTreeId(backendTreeId)
+    setShowManager(false)
+    try {
+      await loadTreeData(backendTreeId)
+    } catch (error: unknown) {
+      setTreeError(error instanceof Error ? error.message : 'Could not load the family tree.')
+    }
+  }
 
   useEffect(() => {
     let cancelled = false
 
     // The tree id lives in the URL (?treeId=...), so a refresh or a shared
-    // link reopens the same tree instead of starting a new empty one. With
-    // no id in the URL, create a backend tree and record its id in the URL.
+    // link reopens the same tree instead of starting a new empty one.
+    // ?new=1 (the landing page's "Create a New Tree") creates one. With
+    // neither, show the tree manager instead of silently creating yet
+    // another empty tree the owner could never find again.
     const params = new URLSearchParams(window.location.search)
     const existingId = params.get('treeId')
+    const createNew = params.get('new') === '1'
+    if (!existingId && !createNew) {
+      setShowManager(true)
+      return () => {
+        cancelled = true
+      }
+    }
     const start =
       existingId && /^\d+$/.test(existingId)
         ? Promise.resolve({ id: Number(existingId) })
         : addTree().then((tree) => {
             const url = new URL(window.location.href)
             url.searchParams.set('treeId', String(tree.id))
+            url.searchParams.delete('new')
             window.history.replaceState(null, '', url)
             return tree
           })
@@ -122,14 +183,7 @@ function InputUI() {
         const backendTreeId = String(tree.id)
         setTreeId(backendTreeId)
         try {
-          const data = await fetchFamilyDatabaseData(backendTreeId)
-          if (cancelled) return
-          setMembers(data.members)
-          setRelationships(data.relationships)
-          setIsOwner(data.isOwner === true)
-          const changes = await fetchPendingChanges(backendTreeId)
-          if (cancelled) return
-          setPendingChanges(changes)
+          await loadTreeData(backendTreeId)
         } catch (error: unknown) {
           if (cancelled) return
           setTreeError(error instanceof Error ? error.message : 'Could not load the family tree.')
@@ -179,6 +233,7 @@ function InputUI() {
       if (decision === 'approve') await approveChange(treeId, change.id)
       else await rejectChange(treeId, change.id)
       setSetAside((current) => current.filter((saved) => changeKey(saved) !== changeKey(change)))
+      setPendingReviewChanges((current) => current ? current.filter((saved) => changeKey(saved) !== changeKey(change)) : null)
       await refreshFromBackend()
       setNotice(decision === 'approve' ? 'Suggestion approved.' : 'Suggestion denied.')
       window.setTimeout(() => setNotice(''), 4500)
@@ -230,6 +285,19 @@ function InputUI() {
     setLinks([{ id: makeId(), personId: '', kind: '' }])
   }
 
+  // The add ↔ link switch used to yank the page to the form every time,
+  // which is what made moving between selecting a person and linking
+  // people feel jarring. Only scroll when the form is actually off-screen;
+  // when it is already in view, stay put and just focus the field.
+  function scrollToFormIfNeeded() {
+    const card = document.getElementById('member-form-card')
+    if (!card) return false
+    const rect = card.getBoundingClientRect()
+    if (rect.top >= 0 && rect.bottom <= window.innerHeight) return false
+    card.scrollIntoView({ behavior: 'smooth' })
+    return true
+  }
+
   // Load a saved person into the add form for editing. Saving sends a
   // PATCH with empty strings for fields the user emptied (the backend
   // clears those); links are untouched unless new ones are added below.
@@ -247,7 +315,7 @@ function InputUI() {
     setPronouns(member.pronouns ?? '')
     setLinks([{ id: makeId(), personId: '', kind: '' }])
     setFormMode('add')
-    document.getElementById('member-form-card')?.scrollIntoView({ behavior: 'smooth' })
+    scrollToFormIfNeeded()
   }
 
   // Triggered when dragging a connection between two nodes in FamilyTreeView
@@ -257,18 +325,25 @@ function InputUI() {
     setConnectToId(connection.target ?? '')
     setConnectKind('')
 
-    document.getElementById('member-form-card')?.scrollIntoView({ behavior: 'smooth' })
+    const scrolled = scrollToFormIfNeeded()
     window.setTimeout(() => {
       connectKindSelectRef.current?.focus()
-    }, 350)
+    }, scrolled ? 350 : 0)
   }
 
-  // Admin node click in the tree: no suggestion dialog — pre-fill the
-  // relation with the clicked person as the first person, same as dragging
-  // a handle from them. (Editing is the pencil on the directory card.)
+  // Right-clicking empty canvas in the tree: open a blank add form.
+  function handlePaneAdd() {
+    resetForm()
+    setFormMode('add')
+    scrollToFormIfNeeded()
+  }
+
+  // Admin node click in the tree: open the edit form for that person —
+  // never the collaborator suggestion box. (Dragging a handle still
+  // pre-fills a relation; see handleTreeConnect.)
   function handleAdminSelect(member: Member) {
     if (!isOwner) return
-    handleTreeConnect({ source: member.id, target: null, sourceHandle: null, targetHandle: null })
+    startEdit(member)
   }
 
   async function handleConnectSubmit(event: FormEvent<HTMLFormElement>) {
@@ -425,7 +500,59 @@ function InputUI() {
           <img src={import.meta.env?.BASE_URL + "images/OhanaLogo.png"} alt="Ohana" />
         </a>
         <div className="topbar-right">
-          <div className="avatar avatar-user">Y</div>
+          {profile ? (
+            <>
+              {profile.picture ? (
+                <img
+                  src={profile.picture}
+                  alt={profile.name ?? 'Your profile picture'}
+                  title={profile.name ?? profile.email ?? 'Signed in'}
+                  className="avatar"
+                  style={{ width: 36, height: 36, borderRadius: '50%', objectFit: 'cover' }}
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                <div className="avatar avatar-user">{(profile.name ?? profile.email ?? 'Y').charAt(0).toUpperCase()}</div>
+              )}
+              {profile.name && <span style={{ fontSize: 13, fontWeight: 600 }}>{profile.name}</span>}
+              <button
+                type="button"
+                onClick={() => {
+                  signOut()
+                  setProfile(null)
+                  window.location.assign(import.meta.env?.BASE_URL || '/')
+                }}
+                style={{
+                  padding: '7px 12px',
+                  backgroundColor: '#ffffff',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: 8,
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Sign out
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => window.location.assign(import.meta.env?.BASE_URL || '/')}
+              style={{
+                padding: '7px 12px',
+                backgroundColor: '#0f766e',
+                border: '1px solid #0f766e',
+                borderRadius: 8,
+                color: '#ffffff',
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Sign in
+            </button>
+          )}
         </div>
       </header>
 
@@ -444,13 +571,16 @@ function InputUI() {
             type="button"
             onClick={() => {
               if (members.length >= 2) setFormMode('connect')
-              document.getElementById('member-form-card')?.scrollIntoView({ behavior: 'smooth' })
+              scrollToFormIfNeeded()
             }}
           >
             <GitBranch size={17} /> Relationships
           </button>
           <button className="side-link" type="button" onClick={() => document.getElementById('member-list')?.scrollIntoView({ behavior: 'smooth' })}>
             <BookOpen size={17} /> Member directory
+          </button>
+          <button className="side-link" type="button" onClick={() => setShowManager(true)}>
+            <Share2 size={17} /> My trees
           </button>
 
           <div className="sidebar-divider" />
@@ -469,12 +599,15 @@ function InputUI() {
             <div>
               <h1>Build your family tree<span>.</span></h1>
             </div>
-            <div className="heading-count"><Users size={16} /><strong>{members.length}</strong><span>people in your tree</span></div>
           </div>
 
           {treeError && <div className="success-banner" role="alert">{treeError}</div>}
           {notice && <div className="success-banner" role="status"><Check size={17} /> {notice}<button type="button" onClick={() => setNotice('')} aria-label="Dismiss"><X size={15} /></button></div>}
 
+          {showManager ? (
+            <TreeManager onOpen={(id) => void openTreeFromManager(id)} />
+          ) : (
+          <>
           <div className="content-grid">
             <section className="form-card" id="member-form-card">
               <div className="card-heading">
@@ -714,16 +847,40 @@ function InputUI() {
                 <div className="member-list">
                   {(showAll ? filteredMembers : filteredMembers.slice(0, 5)).map((member, index) => {
                     const connections = relationshipsFor(member.id)
+                    const waiting = pendingChanges.filter((change) => change.personId === member.id)
                     return (
-                      <article className="member-card" key={member.id}>
+                      <article className="member-card" key={member.id} onClick={() => startEdit(member)} style={{ cursor: 'pointer' }}>
                         <div className={`member-avatar avatar-${index % 5}`}>{initials(member)}</div>
                         <div className="member-main"><div className="member-name-line"><h3>{fullName(member)}</h3>{!isLivingMember(member) && <span className="remembered-tag">Deceased</span>}</div>
                           <div className="member-meta">{member.birthDate && <span>{formatDate(member.birthDate)}{!isLivingMember(member) && member.deathDate ? ` – ${formatDate(member.deathDate)}` : ''}</span>}{!member.birthDate && <span>Family member</span>}</div>
                           {connections.length > 0 && <div className="connection-chips">{connections.slice(0, 3).map((connection) => <span key={connection.id}><Link2 size={11} /> {connection.kind} of {fullName(connection.person!)}</span>)}{connections.length > 3 && <span>+{connections.length - 3} more</span>}</div>}
                           {member.bio && <p className="member-note">{member.bio}</p>}
+                          {waiting.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                setPendingReviewChanges(waiting)
+                                setSuggestionsOpen(true)
+                              }}
+                              style={{
+                                marginTop: 6,
+                                padding: 0,
+                                background: 'none',
+                                border: 'none',
+                                fontSize: 12.5,
+                                fontWeight: 700,
+                                color: '#15803d',
+                                cursor: 'pointer',
+                                textDecoration: 'underline',
+                              }}
+                            >
+                              {waiting.length} suggestion{waiting.length === 1 ? '' : 's'} waiting — review
+                            </button>
+                          )}
                         </div>
-                        <button className="icon-button delete-member" type="button" onClick={() => startEdit(member)} title={`Edit ${fullName(member)}`} aria-label={`Edit ${fullName(member)}`}><Pencil size={16} /></button>
-                        <button className="icon-button delete-member" type="button" onClick={() => deleteMember(member.id)} title={`Remove ${fullName(member)}`} aria-label={`Remove ${fullName(member)}`}><Trash2 size={16} /></button>
+                        <button className="icon-button delete-member" type="button" onClick={(event) => { event.stopPropagation(); startEdit(member) }} title={`Edit ${fullName(member)}`} aria-label={`Edit ${fullName(member)}`}><Pencil size={16} /></button>
+                        <button className="icon-button delete-member" type="button" onClick={(event) => { event.stopPropagation(); deleteMember(member.id) }} title={`Remove ${fullName(member)}`} aria-label={`Remove ${fullName(member)}`}><Trash2 size={16} /></button>
                       </article>
                     )
                   })}
@@ -762,20 +919,25 @@ function InputUI() {
                refreshToken={refreshToken}
                onConnectMembers={handleTreeConnect}
                onSelectMember={handleAdminSelect}
+               onEditMember={startEdit}
+               onPaneAdd={handlePaneAdd}
                isOwner={isOwner}
                pendingChanges={pendingChanges}
                onReviewChange={handleReviewChange}
               />
           </section>
+          </>
+          )}
         </main>
       </div>
       {suggestionsOpen && (
         <SuggestionsOverlay
-          changes={visibleSetAside}
+          changes={pendingReviewChanges ?? visibleSetAside}
+          title={pendingReviewChanges ? 'Suggestions waiting' : undefined}
           members={members}
           onDecide={handleReviewChange}
           onRemove={(change) => setSetAside((current) => current.filter((saved) => changeKey(saved) !== changeKey(change)))}
-          onClose={() => setSuggestionsOpen(false)}
+          onClose={() => { setSuggestionsOpen(false); setPendingReviewChanges(null) }}
         />
       )}
     </div>

@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 import type { Person, PersonChanges } from "../types/suggestionTypes";
 import {
+  submitDeletePersonSuggestion,
   submitNewPersonSuggestion,
   submitPersonSuggestion,
 } from "../services/suggestionService";
@@ -14,8 +15,9 @@ interface Props {
   treeId: string;
   onClose: () => void;
   // 'edit' suggests corrections to the selected person; 'add' suggests a
-  // whole new person (used from the shared-link collaborator view).
-  mode?: "edit" | "add";
+  // whole new person (used from the shared-link collaborator view);
+  // 'delete' suggests removing the selected person.
+  mode?: "edit" | "add" | "delete";
 }
 
 interface SuggestionFormProps {
@@ -37,6 +39,10 @@ type EditableField =
 
 export default function PersonSuggestionFeature({ person, treeId, onClose, mode = "edit" }: Props) {
   const [showForm, setShowForm] = useState(mode === "add");
+  const [showDelete, setShowDelete] = useState(mode === "delete");
+  const [deleteLoading, setDeleteLoading] = useState(false);
+  const [deleteMessage, setDeleteMessage] = useState("");
+  const [submitted, setSubmitted] = useState(false);
 
   if (mode === "add") {
     return <SuggestionForm person={null} treeId={treeId} onClose={onClose} mode="add" />;
@@ -47,6 +53,57 @@ export default function PersonSuggestionFeature({ person, treeId, onClose, mode 
   function close() {
     setShowForm(false);
     onClose();
+  }
+
+  async function handleDeleteSubmit() {
+    setDeleteMessage("");
+    try {
+      setDeleteLoading(true);
+      await submitDeletePersonSuggestion(treeId, person!.id);
+      setSubmitted(true);
+    } catch (error) {
+      setDeleteMessage(error instanceof Error ? error.message : "Could not submit suggestion.");
+    } finally {
+      setDeleteLoading(false);
+    }
+  }
+
+  if (submitted) {
+    return (
+      <div className="suggestion-backdrop" onMouseDown={onClose}>
+        <section className="suggestion-dialog" role="dialog" aria-modal="true"
+          onMouseDown={(event) => event.stopPropagation()}>
+          <h2>Suggestion submitted</h2>
+          <p>Your suggestion has been sent to the tree administrator for review.</p>
+          <div className="suggestion-actions">
+            <button type="button" onClick={onClose}>Close</button>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  if (showDelete) {
+    return (
+      <div className="suggestion-backdrop" onMouseDown={close}>
+        <section className="suggestion-dialog" role="dialog" aria-modal="true"
+          aria-labelledby="suggestion-delete-title" onMouseDown={(event) => event.stopPropagation()}>
+          <h2 id="suggestion-delete-title">Suggest removing {person.firstName} {person.lastName}?</h2>
+          <p>
+            This suggests the person be removed from the tree, along with
+            their relationship links. Nothing is removed until the tree
+            administrator approves it.
+          </p>
+          {deleteMessage && <p className="suggestion-error" role="alert">{deleteMessage}</p>}
+          <div className="suggestion-actions">
+            <button type="button" className="suggestion-secondary" onClick={close}>Cancel</button>
+            <button type="button" disabled={deleteLoading} onClick={() => void handleDeleteSubmit()}>
+              {deleteLoading ? "Submitting..." : "Submit removal suggestion"}
+            </button>
+          </div>
+        </section>
+      </div>
+    );
   }
 
   if (!showForm) {
@@ -63,6 +120,11 @@ export default function PersonSuggestionFeature({ person, treeId, onClose, mode 
           <div className="suggestion-actions">
             <button type="button" className="suggestion-secondary" onClick={close}>No</button>
             <button type="button" onClick={() => setShowForm(true)}>Yes, continue</button>
+          </div>
+          <div className="suggestion-actions" style={{ marginTop: 8 }}>
+            <button type="button" className="suggestion-secondary" onClick={() => setShowDelete(true)}>
+              Suggest removal instead
+            </button>
           </div>
         </section>
       </div>

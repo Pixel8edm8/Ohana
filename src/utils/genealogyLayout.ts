@@ -8,7 +8,11 @@ import type {
 } from '../types/family';
 
 export const NODE_WIDTH = 215;
-export const NODE_HEIGHT = 88;
+// A card holds a name row, a lifespan row, an icon row, and — while it is
+// being edited or proposed — a "Suggested …" badge. 88px was shorter than
+// that stack, so an edited card grew past its slot and overlapped the row
+// below. 112px fits the tallest card.
+export const NODE_HEIGHT = 112;
 
 /**
  * Genealogical link symbols for Parent/Child and Spouse only. Ward and
@@ -241,7 +245,8 @@ export async function layoutFamilyTree(members: Member[]): Promise<{
     };
   });
 
-  // De-overlap each row.
+  // De-overlap each row, then centre children under their parents.
+  const byId = new Map(members.map((m) => [m.id, m]));
   const byGeneration = new Map<number, Node<FamilyMemberNodeData>[]>();
   for (const node of nodes) {
     const gen = node.data.generation;
@@ -249,13 +254,79 @@ export async function layoutFamilyTree(members: Member[]): Promise<{
     list.push(node);
     byGeneration.set(gen, list);
   }
-  for (const list of byGeneration.values()) {
-    list.sort((a, b) => a.position.x - b.position.x);
-    for (let i = 1; i < list.length; i++) {
-      const minX = list[i - 1].position.x + NODE_WIDTH + 52;
-      if (list[i].position.x < minX) list[i].position.x = minX;
+
+  // Children with two parents sit exactly midway between them — as a
+  // sibling group, not one on top of the other: the group's centre is the
+  // midpoint of the parents' centres, siblings spaced one gap apart.
+  // (The schema stores at most two parents per child.)
+  const centeredIds = new Set<string>();
+  function centerSiblingGroups(): void {
+    const groups = new Map<string, Node<FamilyMemberNodeData>[]>();
+    for (const node of nodes) {
+      const member = byId.get(node.id);
+      if (!member) continue;
+      const parents = [member.parent1ID, member.parent2ID].filter(
+        (id): id is string => !!id && byId.has(id),
+      );
+      if (parents.length < 2) continue;
+      const key = [...parents].sort().join('|');
+      const group = groups.get(key) ?? [];
+      group.push(node);
+      groups.set(key, group);
+    }
+    for (const [key, group] of groups) {
+      const parentIds = key.split('|');
+      const centers = parentIds.map((pid) => {
+        const parent = nodes.find((n) => n.id === pid);
+        return (parent?.position.x ?? 0) + NODE_WIDTH / 2;
+      });
+      const midpoint = (Math.min(...centers) + Math.max(...centers)) / 2;
+      const totalWidth = group.length * NODE_WIDTH + (group.length - 1) * 52;
+      let x = midpoint - totalWidth / 2;
+      group.sort((a, b) => a.position.x - b.position.x);
+      for (const child of group) {
+        child.position.x = x;
+        centeredIds.add(child.id);
+        x += NODE_WIDTH + 52;
+      }
     }
   }
+
+  // Sweep each row left to right so no two cards share x-space. A centred
+  // child keeps its midpoint: the sweep makes room by shifting its left
+  // neighbours left instead of pushing the child right (nudging the child
+  // is the last resort, when the row start leaves no room).
+  function sweepRows(): void {
+    for (const list of byGeneration.values()) {
+      list.sort((a, b) => a.position.x - b.position.x);
+      for (let i = 1; i < list.length; i++) {
+        const minX = list[i - 1].position.x + NODE_WIDTH + 52;
+        if (list[i].position.x >= minX) continue;
+        if (centeredIds.has(list[i].id)) {
+          let shift = minX - list[i].position.x;
+          for (let j = i - 1; j >= 0 && shift > 0; j--) {
+            if (centeredIds.has(list[j].id)) break;
+            const prevMinX = j > 0 ? list[j - 1].position.x + NODE_WIDTH + 52 : -Infinity;
+            const move = Math.min(shift, list[j].position.x - prevMinX);
+            if (move <= 0) break;
+            list[j].position.x -= move;
+            shift -= move;
+          }
+          if (shift > 0) list[i].position.x += shift;
+        } else {
+          list[i].position.x = minX;
+        }
+      }
+    }
+  }
+
+  // Centre, sweep, and repeat until the positions settle: centring can
+  // stack a child on a neighbour, and sweeping can pull a child off its
+  // midpoint, so the two passes take turns.
+  centerSiblingGroups();
+  for (let pass = 0; pass < 3; pass++) sweepRows();
+  centerSiblingGroups();
+  sweepRows();
 
   return { nodes, edges };
 }

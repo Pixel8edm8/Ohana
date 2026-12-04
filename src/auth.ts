@@ -34,3 +34,40 @@ export function authHeaders(): Record<string, string> {
   const token = getIdToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
+
+export interface GoogleProfile {
+  sub: string;
+  name?: string;
+  given_name?: string;
+  family_name?: string;
+  email?: string;
+  picture?: string;
+  exp?: number;
+}
+
+// The ID token's payload, decoded for display only (name, picture, expiry).
+// The backend re-verifies the signature, so a token edited here buys
+// nothing: this only ever picks which avatar to show.
+export function getProfile(): GoogleProfile | null {
+  const token = getIdToken();
+  if (!token) return null;
+  try {
+    const payload = token.split('.')[1];
+    const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'));
+    return JSON.parse(json) as GoogleProfile;
+  } catch {
+    return null;
+  }
+}
+
+// ID tokens live about an hour. An expired token is treated as no token:
+// callers offer sign-in again instead of sending a dead token.
+export function isTokenExpired(profile?: GoogleProfile | null): boolean {
+  const p = profile ?? getProfile();
+  if (!p?.exp) return false;
+  return p.exp * 1000 <= Date.now();
+}
+
+export function signOut(): void {
+  clearIdToken();
+}
