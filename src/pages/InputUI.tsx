@@ -5,7 +5,7 @@ import {
   Users, UserRound, X,
 } from 'lucide-react'
 import XMLBuilder from 'fast-xml-builder'
-import { addPerson, addTree, deletePerson, sendToBackend } from '../api'
+import { addPerson, addTree, deletePerson, sendToBackend, treeExists } from '../api'
 import { FamilyTreeView } from './FamilyTreeView'
 import type { Member, Relationship, RelationKind, RelationType } from '../types/family'
 
@@ -71,6 +71,35 @@ function initials(member: Member) {
 
 function fullName(member: Member) {
   return `${member.preferredName || member.firstName} ${member.lastName}${member.suffix ? ` ${member.suffix}` : ''}`.trim()
+}
+
+let treeInitializationPromise: Promise<string> | null = null
+
+function initializeTreeId(): Promise<string> {
+  if (treeInitializationPromise) return treeInitializationPromise
+
+  const initialization = (async () => {
+    const savedId = localStorage.getItem('ohana-family-tree-id-v1')
+
+    if (savedId && /^\d+$/.test(savedId) && await treeExists(savedId)) {
+      return savedId
+    }
+
+    localStorage.removeItem('ohana-family-tree-id-v1')
+    const tree = await addTree()
+    const backendTreeId = String(tree.id)
+    localStorage.setItem('ohana-family-tree-id-v1', backendTreeId)
+    return backendTreeId
+  })()
+
+  treeInitializationPromise = initialization
+  initialization.catch(() => {
+    if (treeInitializationPromise === initialization) {
+      treeInitializationPromise = null
+    }
+  })
+
+  return initialization
 }
 
 function formatDate(value: string) {
@@ -172,24 +201,9 @@ function InputUI() {
 
   useEffect(() => {
     let cancelled = false
-    const savedId = localStorage.getItem('ohana-family-tree-id-v1')
-
-    if (savedId && /^\d+$/.test(savedId)) {
-      setTreeId(savedId)
-      return () => {
-        cancelled = true
-      }
-    }
-
-    localStorage.removeItem('ohana-family-tree-id-v1')
-
-    addTree()
-      .then((tree) => {
-        if (cancelled) return
-
-        const backendTreeId = String(tree.id)
-        localStorage.setItem('ohana-family-tree-id-v1', backendTreeId)
-        setTreeId(backendTreeId)
+    initializeTreeId()
+      .then((backendTreeId) => {
+        if (!cancelled) setTreeId(backendTreeId)
       })
       .catch((error: unknown) => {
         if (cancelled) return
@@ -268,10 +282,7 @@ function InputUI() {
 
   function handleConnectSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!treeId) {
-      setNotice('The family tree is still initializing.')
-      return
-    }
+    if (!treeId) return
     if (!connectFromId || !connectToId || !connectKind || connectFromId === connectToId) return
 
     const fromMember = memberById.get(connectFromId)
@@ -342,10 +353,7 @@ function InputUI() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!treeId) {
-      setNotice('The family tree is still initializing.')
-      return
-    }
+    if (!treeId) return
     const cleanFirst = firstName.trim()
     const cleanLast = lastName.trim()
     if (!cleanFirst || !cleanLast) return
@@ -429,10 +437,7 @@ if (!isLiving && deathDate) {
   }
 
   function handleSaveAll() {
-    if (!treeId) {
-      setNotice('The family tree is still initializing.')
-      return
-    }
+    if (!treeId) return
     const xmlString = buildXmlPayload({
       familyTree: {
         members: { member: members },
@@ -448,10 +453,7 @@ if (!isLiving && deathDate) {
     const confirmed = window.confirm(`Remove ${fullName(member)} and their relationship links?`)
     if (!confirmed) return
 
-    if (!treeId) {
-      setNotice('The family tree is still initializing.')
-      return
-    }
+    if (!treeId) return
 
     try {
       await deletePerson(treeId, memberId)
@@ -643,7 +645,7 @@ if (!isLiving && deathDate) {
                       <button type="button" className="button-quiet" onClick={() => setFormMode('add')}>
                         Cancel
                       </button>
-                      <button type="submit" className="button-primary">
+                       <button type="submit" className="button-primary" disabled={!treeId}>
                         Save connection <ArrowRight size={16} />
                       </button>
                     </div>
@@ -751,7 +753,7 @@ if (!isLiving && deathDate) {
                     <span><b>*</b> Required fields</span>
                     <div className="footer-actions">
                       <button type="button" className="button-quiet" onClick={resetForm}>Clear form</button>
-                      <button type="submit" className="button-primary">Add family member <ArrowRight size={16} /></button>
+                       <button type="submit" className="button-primary" disabled={!treeId}>Add family member <ArrowRight size={16} /></button>
                     </div>
                   </div>
                 </form>
@@ -777,6 +779,7 @@ if (!isLiving && deathDate) {
                 type="button"
                 className="button-primary"
                 onClick={handleSaveAll}
+                disabled={!treeId}
               >
                 Save your changes
               </button>
@@ -805,7 +808,7 @@ if (!isLiving && deathDate) {
                           {connections.length > 0 && <div className="connection-chips">{connections.slice(0, 3).map((connection) => <span key={connection.id}><Link2 size={11} /> {connection.kind} of {fullName(connection.person!)}</span>)}{connections.length > 3 && <span>+{connections.length - 3} more</span>}</div>}
                           {member.notes && <p className="member-note">{member.notes}</p>}
                         </div>
-                        <button className="icon-button delete-member" type="button" onClick={() => deleteMember(member.id)} title={`Remove ${fullName(member)}`} aria-label={`Remove ${fullName(member)}`}><Trash2 size={16} /></button>
+                        <button className="icon-button delete-member" type="button" onClick={() => deleteMember(member.id)} title={`Remove ${fullName(member)}`} aria-label={`Remove ${fullName(member)}`} disabled={!treeId}><Trash2 size={16} /></button>
                       </article>
                     )
                   })}

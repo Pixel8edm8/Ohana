@@ -30,6 +30,29 @@ services:
     stdin_open: true
     tty: true
     restart: unless-stopped
+    depends_on:
+      ohana-backend:
+        condition: service_healthy
+
+  ohana-backend:
+    build:
+      context: .
+      dockerfile: ./docker/DockerFile.backend
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./backend/Ohana.xml:/app/backend/Ohana.xml
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - fetch('http://127.0.0.1:3000/api/trees/health/people').then(() => process.exit(0)).catch(() => process.exit(1))
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
 
 volumes:
   ohana_dev_node_modules:

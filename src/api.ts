@@ -108,6 +108,19 @@ export async function addTree(): Promise<Tree> {
   return { id: Number(tree['@_id']) };
 }
 
+export async function treeExists(treeId: string | number): Promise<boolean> {
+  const response = await fetch(
+    `http://localhost:3000/api/trees/${encodeURIComponent(String(treeId))}/people`,
+  );
+
+  if (response.status === 404) return false;
+  if (!response.ok) {
+    throw new Error(`Failed to verify family tree (${response.status})`);
+  }
+
+  return true;
+}
+
 export async function addPerson(
   treeId: string | number,
   person: PersonInput,
