@@ -4,10 +4,12 @@ import {
   EdgeLabelRenderer,
   getSmoothStepPath,
   getStraightPath,
+  Position,
+  useReactFlow,
   type EdgeProps,
 } from '@xyflow/react';
 import type { GenealogyLinkCategory } from '../types/family';
-import type { GenealogyEdgeData } from '../utils/genealogyLayout';
+import { NODE_HEIGHT, NODE_WIDTH, type GenealogyEdgeData } from '../utils/genealogyLayout';
 
 export const GenealogySymbolGlyph: React.FC<{
   category: GenealogyLinkCategory;
@@ -54,18 +56,47 @@ export const GenealogyEdge: React.FC<EdgeProps> = ({
   const edgeData = data as GenealogyEdgeData | undefined;
   const spec = edgeData?.spec;
   const isHorizontal = Boolean(spec?.isHorizontalPeer);
+  const { getNode } = useReactFlow();
 
-  const [edgePath, labelX, labelY] = isHorizontal
-    ? getStraightPath({ sourceX, sourceY, targetX, targetY })
-    : getSmoothStepPath({
-        sourceX,
-        sourceY,
-        sourcePosition,
-        targetX,
-        targetY,
-        targetPosition,
-        borderRadius: 6,
-      });
+  // A couple edge stands for both parents' links: instead of ending at
+  // one parent's card, the line ends at the middle of the spouse bar —
+  // one descent line per child, not two plus the bar. sourceX is the
+  // first parent's bottom-centre x and sourceY its bottom edge, so the
+  // bar's midpoint is the average of the two parents' centre x at the
+  // parents' vertical centre. Nodes never move after layout, so reading
+  // the second parent's position here is stable. Missing node: fall back
+  // to the plain parent line.
+  let edgePath: string;
+  let labelX: number;
+  let labelY: number;
+  const secondParentId = edgeData?.secondParentId;
+  const secondParent = secondParentId ? getNode(secondParentId) : undefined;
+  if (!isHorizontal && secondParent) {
+    const secondCentreX = secondParent.position.x + NODE_WIDTH / 2;
+    const midX = (sourceX + secondCentreX) / 2;
+    const midY = sourceY - NODE_HEIGHT / 2;
+    [edgePath, labelX, labelY] = getSmoothStepPath({
+      sourceX: targetX,
+      sourceY: targetY,
+      sourcePosition: targetPosition,
+      targetX: midX,
+      targetY: midY,
+      targetPosition: Position.Bottom,
+      borderRadius: 6,
+    });
+  } else {
+    [edgePath, labelX, labelY] = isHorizontal
+      ? getStraightPath({ sourceX, sourceY, targetX, targetY })
+      : getSmoothStepPath({
+          sourceX,
+          sourceY,
+          sourcePosition,
+          targetX,
+          targetY,
+          targetPosition,
+          borderRadius: 6,
+        });
+  }
 
   const category = spec?.category ?? 'parent-child';
   const label = spec?.label ?? 'Parent / Child';
@@ -86,7 +117,7 @@ export const GenealogyEdge: React.FC<EdgeProps> = ({
       <EdgeLabelRenderer>
         <div
           data-testid={`genealogy-edge-badge-${category}`}
-          title={`${label} (Right-click to delete)`}
+          title={`${label} (Right-click to edit or delete)`}
           className="nodrag nopan"
           onContextMenu={(event) => {
             event.preventDefault();

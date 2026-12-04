@@ -19,16 +19,48 @@ test('only Parent/Child and Spouse link categories exist', () => {
 
 test('edges are drawn from the person ID links, not from records', () => {
   const edges = buildCanonicalGenealogyEdges([alice, bob, carol, dan]);
-  // Two parent links are two descent edges; the two spouse pairs are one
-  // peer edge each, even though both partners point at each other.
-  expect(edges).toHaveLength(4);
+  // Two spouses with a child get one descent line for the couple, not
+  // two plus the spouse bar; the two spouse pairs are one peer edge each,
+  // even though both partners point at each other.
+  expect(edges).toHaveLength(3);
   const descent = edges.filter((e) => e.data?.category === 'parent-child');
-  expect(descent.map((e) => `${e.source}->${e.target}`).sort()).toEqual(['1->3', '2->3']);
+  expect(descent).toHaveLength(1);
+  expect(descent.map((e) => `${e.source}->${e.target}`).sort()).toEqual(['1->3']);
   const peer = edges.filter((e) => e.data?.category === 'spouse');
   expect(peer).toHaveLength(2);
   expect(peer.map((e) => [e.source, e.target].sort().join('-')).sort()).toEqual(['1-2', '3-4']);
-  // Each edge carries the link it came from, so the view can delete it.
+  // Each edge carries the link it came from, so the view can delete it —
+  // a couple line carries both parents' links.
   expect(descent[0].data?.relationship).toMatchObject({ kind: 'Parent', fromId: '1', toId: '3' });
+  expect(descent[0].data?.secondParentId).toBe('2');
+});
+
+test('a child of two parents who are not spouses keeps one line per parent', () => {
+  const dad: Member = { id: '1', firstName: 'Dad', lastName: 'D' };
+  const mom: Member = { id: '2', firstName: 'Mom', lastName: 'M' };
+  const kid: Member = { id: '3', firstName: 'Kid', lastName: 'D', parent1ID: '1', parent2ID: '2' };
+  const edges = buildCanonicalGenealogyEdges([dad, mom, kid]);
+  const descent = edges.filter((e) => e.data?.category === 'parent-child');
+  expect(descent.map((e) => `${e.source}->${e.target}`).sort()).toEqual(['1->3', '2->3']);
+  expect(descent.every((e) => e.data?.secondParentId === undefined)).toBe(true);
+});
+
+test('two parents with many children draw one descent line per child', () => {
+  const dad: Member = { id: '1', firstName: 'Dad', lastName: 'D' };
+  const mom: Member = { id: '2', firstName: 'Mom', lastName: 'M', spouseID: '1' };
+  const kids: Member[] = ['3', '4', '5'].map((id) => ({
+    id,
+    firstName: `Kid${id}`,
+    lastName: 'D',
+    parent1ID: '1',
+    parent2ID: '2',
+  }));
+  const edges = buildCanonicalGenealogyEdges([dad, mom, ...kids]);
+  // One spouse bar plus one line per child — not two per child plus the bar.
+  expect(edges).toHaveLength(4);
+  const descent = edges.filter((e) => e.data?.category === 'parent-child');
+  expect(descent).toHaveLength(3);
+  expect(descent.every((e) => e.data?.secondParentId === '2')).toBe(true);
 });
 
 test('links to people who are not in the tree are ignored', () => {

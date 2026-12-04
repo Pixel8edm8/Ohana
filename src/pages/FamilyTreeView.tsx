@@ -20,7 +20,7 @@ import '@xyflow/react/dist/style.css';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faChild, faGenderless, faHeart, faMars, faVenus, type IconDefinition } from '@fortawesome/free-solid-svg-icons';
 
-import { deleteRelationshipFromDatabase, fetchFamilyDatabaseData, fetchPendingChanges } from '../api';
+import { addRelationshipToTree, deleteRelationshipFromDatabase, fetchFamilyDatabaseData, fetchPendingChanges } from '../api';
 import { submitDeleteLinkSuggestion, submitLinkSuggestion } from '../services/suggestionService';
 import { describeChangeDiff, type ChangeDiff } from '../utils/suggestionDiff';
 import { GenealogyEdge } from '../components/GenealogyEdge';
@@ -220,6 +220,43 @@ interface PaneMenu {
   y: number;
 }
 
+// Right-click on a person card: link them to someone ("make child of",
+// "parent of", "spouse of") or open the editor — the fast way to add a
+// link without dragging a handle or opening the connect form.
+interface NodeContextMenu {
+  x: number;
+  y: number;
+  member: Member;
+}
+
+// The node menu's "make … of" choice, waiting for the other person to be
+// picked: `anchor` is the right-clicked person, `mode` is what the anchor
+// becomes relative to the picked target.
+interface LinkTargetPicker {
+  x: number;
+  y: number;
+  anchor: Member;
+  mode: 'child' | 'parent' | 'spouse';
+}
+
+// Editing a link the admin already made: a single link edits as
+// from/kind/to; a couple edge (two parents, one line) edits as its two
+// parents plus the child, so the line keeps standing for both links.
+interface EditLinkState {
+  edgeId: string;
+  isCouple: boolean;
+  fromId: string;
+  toId: string;
+  kind: RelationKind;
+  secondParentId: string;
+}
+
+const inverseKind: Record<RelationKind, RelationKind> = {
+  Parent: 'Child',
+  Child: 'Parent',
+  Spouse: 'Spouse',
+};
+
 // Replacing every node object on each refresh makes React Flow re-render
 // (and briefly blank) the whole canvas — the flashing after an approve or
 // deny. A node or edge that did not move or change keeps its old object,
@@ -352,6 +389,10 @@ export const FamilyTreeView: React.FC<FamilyTreeViewProps> = ({
   const [treeLink, setTreeLink] = useState<string | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
   const [contextMenu, setContextMenu] = useState<EdgeContextMenu | null>(null);
+  const [nodeMenu, setNodeMenu] = useState<NodeContextMenu | null>(null);
+  const [targetPicker, setTargetPicker] = useState<LinkTargetPicker | null>(null);
+  const [editLink, setEditLink] = useState<EditLinkState | null>(null);
+  const [editError, setEditError] = useState('');
   const [reviewMenu, setReviewMenu] = useState<ReviewMenu | null>(null);
   const [paneMenu, setPaneMenu] = useState<PaneMenu | null>(null);
   // Suggestions live here, not only in the parent's props: the poll below
@@ -467,22 +508,55 @@ export const FamilyTreeView: React.FC<FamilyTreeViewProps> = ({
     return () => window.clearInterval(interval);
   }, [treeId, setEdges, setNodes]);
 
+  // The stored links one drawn edge stands for: one, or two when the
+  // edge is a couple line (both parents' links to the same child).
+  function edgeLinks(edge: Edge): Relationship[] {
+    const relationship = (edge.data as GenealogyEdgeData | undefined)?.relationship;
+    if (!relationship) return [];
+    const secondParentId = (edge.data as GenealogyEdgeData | undefined)?.secondParentId;
+    if (!secondParentId) return [relationship];
+    return [
+      relationship,
+      { id: `rel-${secondParentId}-${relationship.toId}-Parent`, fromId: secondParentId, toId: relationship.toId, kind: 'Parent', type: 'Parent' },
+    ];
+  }
+
+  // Every stored link currently drawn, for the duplicate check.
+  function allLinks(excludeEdgeId?: string): Relationship[] {
+    return edges.filter((e) => e.id !== excludeEdgeId).flatMap(edgeLinks);
+  }
+
+  function linkExists(fromId: string, toId: string, kind: RelationKind, excludeEdgeId?: string): boolean {
+    return allLinks(excludeEdgeId).some(
+      (r) =>
+        (r.fromId === fromId && r.toId === toId && r.kind === kind) ||
+        (r.fromId === toId && r.toId === fromId && r.kind === inverseKind[kind]),
+    );
+  }
+
+  function edgeLabel(edge: Edge): string {
+    const relationship = (edge.data as GenealogyEdgeData | undefined)?.relationship;
+    if (!relationship) return 'Relationship';
+    const nameOf = (id: string) => {
+      const m = nodes.find((n) => n.data.member.id === id)?.data.member;
+      return m ? displayNameOf(m) : id;
+    };
+    const secondParentId = (edge.data as GenealogyEdgeData | undefined)?.secondParentId;
+    if (secondParentId) {
+      return `Parent: ${nameOf(relationship.fromId)} & ${nameOf(secondParentId)} → ${nameOf(relationship.toId)}`;
+    }
+    return `${relationship.kind}: ${nameOf(relationship.fromId)} → ${nameOf(relationship.toId)}`;
+  }
+
   // The edge badge's right-click dispatches a window event (see
   // GenealogyEdge); without a listener here, right-clicking a badge did
-  // nothing. Open the same delete menu the edge line opens.
+  // nothing. Open the same menu the edge line opens.
   useEffect(() => {
     const handleBadgeContextMenu = (event: Event) => {
       const detail = (event as CustomEvent<{ edgeId: string; clientX: number; clientY: number }>).detail;
       const edge = edges.find((e) => e.id === detail.edgeId);
       if (!edge) return;
-      const data = edge.data as GenealogyEdgeData | undefined;
-      const relationship = data?.relationship;
-      const from = nodes.find((n) => n.data.member.id === relationship?.fromId)?.data.member;
-      const to = nodes.find((n) => n.data.member.id === relationship?.toId)?.data.member;
-      const label = relationship
-        ? `${relationship.kind}: ${from ? `${from.firstName ?? ''} ${from.lastName ?? ''}`.trim() : relationship.fromId} → ${to ? `${to.firstName ?? ''} ${to.lastName ?? ''}`.trim() : relationship.toId}`
-        : 'Relationship';
-      setContextMenu({ x: detail.clientX, y: detail.clientY, edgeId: edge.id, label });
+      setContextMenu({ x: detail.clientX, y: detail.clientY, edgeId: edge.id, label: edgeLabel(edge) });
     };
     window.addEventListener('ohana:edge-context-menu', handleBadgeContextMenu);
     return () => window.removeEventListener('ohana:edge-context-menu', handleBadgeContextMenu);
@@ -517,32 +591,104 @@ export const FamilyTreeView: React.FC<FamilyTreeViewProps> = ({
 
   function handleEdgeContextMenu(event: React.MouseEvent, edge: Edge) {
     event.preventDefault();
-    const data = edge.data as GenealogyEdgeData | undefined;
-    const relationship = data?.relationship;
-    const from = nodes.find((n) => n.data.member.id === relationship?.fromId)?.data.member;
-    const to = nodes.find((n) => n.data.member.id === relationship?.toId)?.data.member;
-    const label = relationship
-      ? `${relationship.kind}: ${from ? `${from.firstName ?? ''} ${from.lastName ?? ''}`.trim() : relationship.fromId} → ${to ? `${to.firstName ?? ''} ${to.lastName ?? ''}`.trim() : relationship.toId}`
-      : 'Relationship';
-    setContextMenu({ x: event.clientX, y: event.clientY, edgeId: edge.id, label });
+    setContextMenu({ x: event.clientX, y: event.clientY, edgeId: edge.id, label: edgeLabel(edge) });
   }
 
   async function handleDeleteRelationship() {
     if (!contextMenu) return;
     const edge = edges.find((e) => e.id === contextMenu.edgeId);
-    const relationship = (edge?.data as GenealogyEdgeData | undefined)?.relationship;
+    const links = edge ? edgeLinks(edge) : [];
     setContextMenu(null);
-    if (!relationship) return;
+    if (links.length === 0) return;
     try {
-      // Deleting a link clears the ID field(s) it came from (spouseID, or
-      // the child's parent1ID/parent2ID) — the derived records go with it.
-      await deleteRelationshipFromDatabase(
-        { fromId: relationship.fromId, toId: relationship.toId, kind: relationship.kind },
-        treeId,
-      );
+      // A couple line stands for both parents' links: deleting it
+      // removes the child from both parents, or it would leave a hidden
+      // link behind with no line to delete it by.
+      for (const link of links) {
+        await deleteRelationshipFromDatabase(
+          { fromId: link.fromId, toId: link.toId, kind: link.kind },
+          treeId,
+        );
+      }
       setRetryToken((count) => count + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not delete the relationship.');
+    }
+  }
+
+  function openEditLink() {
+    if (!contextMenu) return;
+    const edge = edges.find((e) => e.id === contextMenu.edgeId);
+    const relationship = (edge?.data as GenealogyEdgeData | undefined)?.relationship;
+    setContextMenu(null);
+    if (!edge || !relationship) return;
+    const secondParentId = (edge.data as GenealogyEdgeData | undefined)?.secondParentId;
+    setEditError('');
+    setEditLink(
+      secondParentId
+        ? { edgeId: edge.id, isCouple: true, fromId: relationship.fromId, toId: relationship.toId, kind: 'Parent', secondParentId }
+        : { edgeId: edge.id, isCouple: false, fromId: relationship.fromId, toId: relationship.toId, kind: relationship.kind, secondParentId: '' },
+    );
+  }
+
+  // An edit is delete-then-add: there is no update endpoint for a link,
+  // and a stored link is just the ID field on a person. The duplicate
+  // and parent-slot checks run first, so a rejected save never leaves
+  // the old link deleted with nothing in its place.
+  async function handleSaveEditLink() {
+    if (!treeId || !editLink) return;
+    const oldEdge = edges.find((e) => e.id === editLink.edgeId);
+    const oldLinks = oldEdge ? edgeLinks(oldEdge) : [];
+    const newLinks: Relationship[] = editLink.isCouple
+      ? [
+          { id: '', fromId: editLink.fromId, toId: editLink.toId, kind: 'Parent', type: 'Parent' },
+          ...(editLink.secondParentId
+            ? [{ id: '', fromId: editLink.secondParentId, toId: editLink.toId, kind: 'Parent', type: 'Parent' } as Relationship]
+            : []),
+        ]
+      : [{ id: '', fromId: editLink.fromId, toId: editLink.toId, kind: editLink.kind, type: editLink.kind }];
+    if (!editLink.fromId || !editLink.toId || editLink.fromId === editLink.toId) {
+      setEditError('Pick two different people for the relationship.');
+      return;
+    }
+    if (editLink.isCouple && editLink.secondParentId === editLink.fromId) {
+      setEditError('Pick two different parents.');
+      return;
+    }
+    const same = (a: Relationship, b: Relationship) => a.fromId === b.fromId && a.toId === b.toId && a.kind === b.kind;
+    if (oldLinks.length === newLinks.length && oldLinks.every((o) => newLinks.some((n) => same(o, n)))) {
+      setEditLink(null);
+      return;
+    }
+    for (const link of newLinks) {
+      if (linkExists(link.fromId, link.toId, link.kind, editLink.edgeId)) {
+        setEditError('That relationship already exists.');
+        return;
+      }
+      // The server refuses a third parent after the delete, so check
+      // the slots now: both taken by parents this edit is not removing.
+      if (link.kind === 'Parent') {
+        const child = loadedMembers.find((m) => m.id === link.toId);
+        const taken = [child?.parent1ID, child?.parent2ID].filter(
+          (id) => id && id !== link.fromId && !oldLinks.some((o) => o.kind === 'Parent' && o.toId === link.toId && o.fromId === id),
+        );
+        if (taken.length >= 2) {
+          setEditError(`${child ? displayNameOf(child) : `Person ${link.toId}`} already has two parents.`);
+          return;
+        }
+      }
+    }
+    try {
+      for (const link of oldLinks) {
+        await deleteRelationshipFromDatabase({ fromId: link.fromId, toId: link.toId, kind: link.kind }, treeId);
+      }
+      for (const link of newLinks) {
+        await addRelationshipToTree(treeId, { fromId: link.fromId, toId: link.toId, kind: link.kind });
+      }
+      setEditLink(null);
+      setRetryToken((count) => count + 1);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Could not save the relationship.');
     }
   }
 
@@ -552,21 +698,60 @@ export const FamilyTreeView: React.FC<FamilyTreeViewProps> = ({
   async function handleSuggestDeleteRelationship() {
     if (!contextMenu || !treeId) return;
     const edge = edges.find((e) => e.id === contextMenu.edgeId);
-    const relationship = (edge?.data as GenealogyEdgeData | undefined)?.relationship;
+    const links = edge ? edgeLinks(edge) : [];
     setContextMenu(null);
-    if (!relationship) return;
+    if (links.length === 0) return;
     try {
-      await submitDeleteLinkSuggestion(
-        treeId,
-        relationship.fromId,
-        relationship.toId,
-        relationship.kind,
-        loadedMembers,
-      );
+      for (const link of links) {
+        await submitDeleteLinkSuggestion(treeId, link.fromId, link.toId, link.kind, loadedMembers);
+      }
       setLinkMessage('Link removal suggested for admin review.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not suggest removing the relationship.');
     }
+  }
+
+  function handleNodeContextMenu(event: React.MouseEvent, node: Node<FamilyMemberNodeData>) {
+    event.preventDefault();
+    const pending = (node.data as FamilyMemberNodeData & { pending?: PendingNodeInfo }).pending;
+    if (pending) return; // A proposed person is not saved yet — nothing to link.
+    setContextMenu(null);
+    setReviewMenu(null);
+    setPaneMenu(null);
+    setNodeMenu({ x: event.clientX, y: event.clientY, member: node.data.member });
+  }
+
+  // The node menu's "make … of" choice, waiting for the other person to
+  // be picked: the anchor is the right-clicked person, the mode is what
+  // the anchor becomes relative to the picked target.
+  function handlePickLinkTarget(target: Member) {
+    if (!treeId || !targetPicker) return;
+    const anchor = targetPicker.anchor;
+    const link: Relationship =
+      targetPicker.mode === 'child'
+        ? { id: '', fromId: target.id, toId: anchor.id, kind: 'Parent', type: 'Parent' }
+        : targetPicker.mode === 'parent'
+          ? { id: '', fromId: anchor.id, toId: target.id, kind: 'Parent', type: 'Parent' }
+          : { id: '', fromId: anchor.id, toId: target.id, kind: 'Spouse', type: 'Spouse' };
+    setTargetPicker(null);
+    if (linkExists(link.fromId, link.toId, link.kind)) {
+      setLinkMessage('That relationship already exists.');
+      return;
+    }
+    void (async () => {
+      try {
+        if (isOwner) {
+          await addRelationshipToTree(treeId, { fromId: link.fromId, toId: link.toId, kind: link.kind });
+          setLinkMessage(`Connected ${displayNameOf(anchor)} and ${displayNameOf(target)}.`);
+        } else {
+          await submitLinkSuggestion(treeId, link.fromId, link.toId, link.kind, loadedMembers);
+          setLinkMessage('Link suggestion submitted for admin review.');
+        }
+        setRetryToken((count) => count + 1);
+      } catch (err) {
+        setLinkMessage(err instanceof Error ? err.message : 'Could not save the relationship.');
+      }
+    })();
   }
 
   // Collaborator link suggestion: two picked people plus a kind becomes one
@@ -595,6 +780,7 @@ export const FamilyTreeView: React.FC<FamilyTreeViewProps> = ({
     event.preventDefault();
     setContextMenu(null);
     setReviewMenu(null);
+    setNodeMenu(null);
     setPaneMenu({ x: event.clientX, y: event.clientY });
   }
 
@@ -789,7 +975,8 @@ export const FamilyTreeView: React.FC<FamilyTreeViewProps> = ({
           onEdgesChange={onEdgesChange}
           onConnect={handleConnect}
           onEdgeContextMenu={handleEdgeContextMenu}
-          onPaneClick={() => { setContextMenu(null); setReviewMenu(null); setPaneMenu(null); }}
+          onNodeContextMenu={handleNodeContextMenu}
+          onPaneClick={() => { setContextMenu(null); setReviewMenu(null); setPaneMenu(null); setNodeMenu(null); }}
           onPaneContextMenu={handlePaneContextMenu}
           onNodeClick={(event, node) => {
             const pending = (node.data as FamilyMemberNodeData & { pending?: PendingNodeInfo }).pending;
@@ -869,6 +1056,28 @@ export const FamilyTreeView: React.FC<FamilyTreeViewProps> = ({
             <div style={{ fontSize: 12, color: '#475569', padding: '4px 8px' }}>
               {contextMenu.label}
             </div>
+            {isOwner && (
+              <button
+                type="button"
+                data-testid="edit-relation-button"
+                onClick={() => openEditLink()}
+                style={{
+                  display: 'block',
+                  width: '100%',
+                  textAlign: 'left',
+                  background: 'none',
+                  border: 'none',
+                  padding: '8px',
+                  fontSize: 13,
+                  color: '#0f172a',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  borderRadius: 6,
+                }}
+              >
+                Edit relationship
+              </button>
+            )}
             <button
               type="button"
               data-testid={isOwner ? 'delete-relation-button' : 'suggest-delete-relation-button'}
@@ -887,6 +1096,163 @@ export const FamilyTreeView: React.FC<FamilyTreeViewProps> = ({
               }}
             >
               {isOwner ? 'Delete relationship' : 'Suggest removing this relationship'}
+            </button>
+          </div>
+        )}
+
+        {nodeMenu && (
+          <div
+            role="menu"
+            data-testid="node-context-menu"
+            style={{
+              position: 'fixed',
+              left: nodeMenu.x,
+              top: nodeMenu.y,
+              zIndex: 10,
+              backgroundColor: '#ffffff',
+              border: '1px solid #cbd5e1',
+              borderRadius: 8,
+              boxShadow: '0 4px 14px rgba(15, 23, 42, 0.15)',
+              padding: 6,
+              minWidth: 220,
+            }}
+          >
+            <div style={{ fontSize: 12, color: '#475569', padding: '4px 8px' }}>
+              {displayNameOf(nodeMenu.member)}
+            </div>
+            {(['child', 'parent', 'spouse'] as const).map((mode) => {
+              const label = isOwner
+                ? mode === 'child' ? 'Make child of…' : mode === 'parent' ? 'Make parent of…' : 'Make spouse of…'
+                : mode === 'child' ? 'Suggest as child of…' : mode === 'parent' ? 'Suggest as parent of…' : 'Suggest as spouse of…';
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  data-testid={`node-make-${mode}-button`}
+                  onClick={() => {
+                    setNodeMenu(null);
+                    setTargetPicker({ x: nodeMenu.x, y: nodeMenu.y, anchor: nodeMenu.member, mode });
+                  }}
+                  style={{
+                    display: 'block',
+                    width: '100%',
+                    textAlign: 'left',
+                    background: 'none',
+                    border: 'none',
+                    padding: '8px',
+                    fontSize: 13,
+                    color: '#0f172a',
+                    cursor: 'pointer',
+                    borderRadius: 6,
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+            {isOwner && (
+              <button
+                type="button"
+                data-testid="node-edit-person-button"
+                onClick={() => {
+                  const member = nodeMenu.member;
+                  setNodeMenu(null);
+                  if (onEditMember) onEditMember(member);
+                  else onSelectMember?.(member);
+                }}
+                style={{
+                  display: 'block',
+                  width: '100%',
+                  textAlign: 'left',
+                  background: 'none',
+                  border: 'none',
+                  padding: '8px',
+                  fontSize: 13,
+                  color: '#0f172a',
+                  cursor: 'pointer',
+                  borderRadius: 6,
+                }}
+              >
+                Edit person
+              </button>
+            )}
+          </div>
+        )}
+
+        {targetPicker && (
+          <div
+            role="menu"
+            data-testid="link-target-picker"
+            style={{
+              position: 'fixed',
+              left: targetPicker.x,
+              top: targetPicker.y,
+              zIndex: 10,
+              backgroundColor: '#ffffff',
+              border: '1px solid #cbd5e1',
+              borderRadius: 8,
+              boxShadow: '0 4px 14px rgba(15, 23, 42, 0.15)',
+              padding: 6,
+              minWidth: 240,
+              maxHeight: 320,
+              overflowY: 'auto',
+            }}
+          >
+            <div style={{ fontSize: 12, color: '#475569', padding: '4px 8px' }}>
+              {displayNameOf(targetPicker.anchor)} is the{' '}
+              {targetPicker.mode === 'child' ? 'child' : targetPicker.mode === 'parent' ? 'parent' : 'spouse'}{' '}
+              of…
+            </div>
+            {loadedMembers
+              .filter((m) => m.id !== targetPicker.anchor.id)
+              .map((member) => {
+                const link: Relationship =
+                  targetPicker.mode === 'child'
+                    ? { id: '', fromId: member.id, toId: targetPicker.anchor.id, kind: 'Parent', type: 'Parent' }
+                    : targetPicker.mode === 'parent'
+                      ? { id: '', fromId: targetPicker.anchor.id, toId: member.id, kind: 'Parent', type: 'Parent' }
+                      : { id: '', fromId: targetPicker.anchor.id, toId: member.id, kind: 'Spouse', type: 'Spouse' };
+                const exists = linkExists(link.fromId, link.toId, link.kind);
+                return (
+                  <button
+                    key={member.id}
+                    type="button"
+                    disabled={exists}
+                    onClick={() => handlePickLinkTarget(member)}
+                    style={{
+                      display: 'block',
+                      width: '100%',
+                      textAlign: 'left',
+                      background: 'none',
+                      border: 'none',
+                      padding: '8px',
+                      fontSize: 13,
+                      color: exists ? '#94a3b8' : '#0f172a',
+                      cursor: exists ? 'not-allowed' : 'pointer',
+                      borderRadius: 6,
+                    }}
+                  >
+                    {displayNameOf(member)}{exists ? ' (already linked)' : ''}
+                  </button>
+                );
+              })}
+            <button
+              type="button"
+              onClick={() => setTargetPicker(null)}
+              style={{
+                display: 'block',
+                width: '100%',
+                textAlign: 'left',
+                background: 'none',
+                border: 'none',
+                padding: '8px',
+                fontSize: 13,
+                color: '#64748b',
+                cursor: 'pointer',
+                borderRadius: 6,
+              }}
+            >
+              Cancel
             </button>
           </div>
         )}
@@ -1043,6 +1409,146 @@ export const FamilyTreeView: React.FC<FamilyTreeViewProps> = ({
 
       {/* The suggestion dialog is a fixed overlay — it lives outside the
           overflow-hidden tree container, or it renders clipped inside it. */}
+      {editLink && (
+        <div
+          role="dialog"
+          aria-label="Edit relationship"
+          data-testid="edit-link-dialog"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 20,
+            backgroundColor: 'rgba(15, 23, 42, 0.35)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+          onClick={() => setEditLink(null)}
+        >
+          <div
+            style={{
+              backgroundColor: '#ffffff',
+              borderRadius: 12,
+              boxShadow: '0 8px 30px rgba(15, 23, 42, 0.25)',
+              padding: 16,
+              minWidth: 320,
+              maxWidth: '90vw',
+            }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div style={{ fontSize: 15, fontWeight: 700, color: '#0f172a', marginBottom: 4 }}>
+              Edit relationship
+            </div>
+            {editLink.isCouple && (
+              <div style={{ fontSize: 12, color: '#64748b', marginBottom: 8 }}>
+                This line is the couple&apos;s shared link to their child — changing a parent here changes both links.
+              </div>
+            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 8 }}>
+              {editLink.isCouple ? (
+                <>
+                  <label style={{ fontSize: 13, color: '#334155', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    Parent 1
+                    <select
+                      value={editLink.fromId}
+                      onChange={(e) => setEditLink({ ...editLink, fromId: e.target.value })}
+                      style={{ padding: '7px 10px', border: '1px solid #cbd5e1', borderRadius: 8, fontSize: 13 }}
+                    >
+                      {loadedMembers.map((m) => (
+                        <option key={m.id} value={m.id}>{displayNameOf(m)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label style={{ fontSize: 13, color: '#334155', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    Parent 2
+                    <select
+                      value={editLink.secondParentId}
+                      onChange={(e) => setEditLink({ ...editLink, secondParentId: e.target.value })}
+                      style={{ padding: '7px 10px', border: '1px solid #cbd5e1', borderRadius: 8, fontSize: 13 }}
+                    >
+                      <option value="">(no second parent)</option>
+                      {loadedMembers.map((m) => (
+                        <option key={m.id} value={m.id}>{displayNameOf(m)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label style={{ fontSize: 13, color: '#334155', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    Child
+                    <select
+                      value={editLink.toId}
+                      onChange={(e) => setEditLink({ ...editLink, toId: e.target.value })}
+                      style={{ padding: '7px 10px', border: '1px solid #cbd5e1', borderRadius: 8, fontSize: 13 }}
+                    >
+                      {loadedMembers.map((m) => (
+                        <option key={m.id} value={m.id}>{displayNameOf(m)}</option>
+                      ))}
+                    </select>
+                  </label>
+                </>
+              ) : (
+                <>
+                  <label style={{ fontSize: 13, color: '#334155', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    From
+                    <select
+                      value={editLink.fromId}
+                      onChange={(e) => setEditLink({ ...editLink, fromId: e.target.value })}
+                      style={{ padding: '7px 10px', border: '1px solid #cbd5e1', borderRadius: 8, fontSize: 13 }}
+                    >
+                      {loadedMembers.map((m) => (
+                        <option key={m.id} value={m.id}>{displayNameOf(m)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label style={{ fontSize: 13, color: '#334155', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    Relationship
+                    <select
+                      value={editLink.kind}
+                      onChange={(e) => setEditLink({ ...editLink, kind: e.target.value as RelationKind })}
+                      style={{ padding: '7px 10px', border: '1px solid #cbd5e1', borderRadius: 8, fontSize: 13 }}
+                    >
+                      <option value="Parent">Parent</option>
+                      <option value="Child">Child</option>
+                      <option value="Spouse">Spouse</option>
+                    </select>
+                  </label>
+                  <label style={{ fontSize: 13, color: '#334155', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    To
+                    <select
+                      value={editLink.toId}
+                      onChange={(e) => setEditLink({ ...editLink, toId: e.target.value })}
+                      style={{ padding: '7px 10px', border: '1px solid #cbd5e1', borderRadius: 8, fontSize: 13 }}
+                    >
+                      {loadedMembers.map((m) => (
+                        <option key={m.id} value={m.id}>{displayNameOf(m)}</option>
+                      ))}
+                    </select>
+                  </label>
+                </>
+              )}
+            </div>
+            {editError && (
+              <div role="alert" style={{ marginTop: 10, fontSize: 13, color: '#b91c1c' }}>{editError}</div>
+            )}
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 14 }}>
+              <button
+                type="button"
+                onClick={() => setEditLink(null)}
+                style={{ padding: '8px 16px', backgroundColor: '#ffffff', border: '1px solid #cbd5e1', borderRadius: 8, fontSize: 13, fontWeight: 600, color: '#334155', cursor: 'pointer' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="save-edit-link-button"
+                onClick={() => void handleSaveEditLink()}
+                style={{ padding: '8px 16px', backgroundColor: '#0f766e', border: '1px solid #0f766e', borderRadius: 8, fontSize: 13, fontWeight: 600, color: '#ffffff', cursor: 'pointer' }}
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {selectedPerson && treeId && (
         <PersonSuggestionFeature
           person={selectedPerson}

@@ -43,6 +43,12 @@ export interface GenealogyEdgeData extends Record<string, unknown> {
   relationship: Relationship;
   category: GenealogyLinkCategory;
   spec: GenealogySymbolSpec;
+  // Two spouses who share a child get ONE descent line instead of two
+  // plus the spouse bar: `relationship` is the first parent's link and
+  // this is the second parent's id. The line ends at the middle of the
+  // spouse bar (see GenealogyEdge), and the menu on it acts on both
+  // links — deleting it removes the child from both parents.
+  secondParentId?: string;
 }
 
 /**
@@ -51,22 +57,40 @@ export interface GenealogyEdgeData extends Record<string, unknown> {
  * spouseID at each other (one horizontal peer edge); a parent link is a
  * child pointing parent1ID/parent2ID at the parent (one vertical descent
  * edge). Links to people who are not in the tree are ignored.
+ *
+ * One descent line per child, not one per parent: when a child's two
+ * parents are spouses of each other, the child gets a single line ending
+ * at the middle of the spouse bar (a couple edge) instead of two lines
+ * plus the spouse bar — three lines for one family. The stored links are
+ * untouched; only the drawing collapses. Parents who are not spouses
+ * still get one line each.
  */
 export function buildCanonicalGenealogyEdges(members: Member[]): Edge<GenealogyEdgeData>[] {
   const validMemberIds = new Set(members.map((m) => m.id));
+  const byId = new Map(members.map((m) => [m.id, m]));
   const seenKeys = new Set<string>();
   const edges: Edge<GenealogyEdgeData>[] = [];
+
+  // The spouse bar exists when either partner points at the other, so
+  // that is also the test for "these two parents are a couple".
+  const areSpouses = (aId: string, bId: string): boolean => {
+    const a = byId.get(aId);
+    const b = byId.get(bId);
+    return a?.spouseID === bId || b?.spouseID === aId;
+  };
 
   const pushEdge = (
     source: string,
     target: string,
     category: GenealogyLinkCategory,
     relationship: Relationship,
+    extraData: Partial<GenealogyEdgeData> = {},
+    dedupeKeyOverride?: string,
   ) => {
     const spec = GENEALOGY_SYMBOLS[category];
-    const dedupeKey = spec.isHorizontalPeer
+    const dedupeKey = dedupeKeyOverride ?? (spec.isHorizontalPeer
       ? `peer:${[source, target].sort().join('--')}:${category}`
-      : `desc:${source}->${target}:${category}`;
+      : `desc:${source}->${target}:${category}`);
     if (seenKeys.has(dedupeKey)) return;
     seenKeys.add(dedupeKey);
     edges.push({
@@ -76,7 +100,7 @@ export function buildCanonicalGenealogyEdges(members: Member[]): Edge<GenealogyE
       type: 'genealogy',
       sourceHandle: spec.isHorizontalPeer ? 'right' : 'bottom',
       targetHandle: spec.isHorizontalPeer ? 'left' : 'top',
-      data: { relationship, category, spec },
+      data: { relationship, category, spec, ...extraData },
     });
   };
 
@@ -90,16 +114,31 @@ export function buildCanonicalGenealogyEdges(members: Member[]): Edge<GenealogyE
         type: 'Spouse',
       });
     }
-    for (const parentId of [member.parent1ID, member.parent2ID]) {
-      if (parentId !== undefined && validMemberIds.has(parentId) && parentId !== member.id) {
-        pushEdge(parentId, member.id, 'parent-child', {
-          id: `rel-${parentId}-${member.id}-Parent`,
-          fromId: parentId,
-          toId: member.id,
-          kind: 'Parent',
-          type: 'Parent',
-        });
-      }
+  }
+
+  for (const member of members) {
+    const parents = [member.parent1ID, member.parent2ID].filter(
+      (id): id is string => id !== undefined && validMemberIds.has(id) && id !== member.id,
+    );
+    if (parents.length === 2 && areSpouses(parents[0], parents[1])) {
+      const [first, second] = [...parents].sort();
+      pushEdge(first, member.id, 'parent-child', {
+        id: `rel-${first}-${member.id}-Parent`,
+        fromId: first,
+        toId: member.id,
+        kind: 'Parent',
+        type: 'Parent',
+      }, { secondParentId: second }, `desc:couple:${first}|${second}->${member.id}:parent-child`);
+      continue;
+    }
+    for (const parentId of parents) {
+      pushEdge(parentId, member.id, 'parent-child', {
+        id: `rel-${parentId}-${member.id}-Parent`,
+        fromId: parentId,
+        toId: member.id,
+        kind: 'Parent',
+        type: 'Parent',
+      });
     }
   }
 
