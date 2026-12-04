@@ -29,8 +29,8 @@ import {
   type FamilyMemberNodeData,
   type GenealogyEdgeData,
 } from '../utils/genealogyLayout';
-import { PersonSuggestionFeature } from '../personSuggestionUI';
-import type { Person as SuggestionPerson } from '../personSuggestionUI/types/suggestionTypes';
+import { PersonSuggestionFeature } from '..';
+import type { Person as SuggestionPerson } from '../types/suggestionTypes';
 
 /** Converts a tree Member into the shape the suggestion dialog expects. */
 function toSuggestionPerson(member: Member): SuggestionPerson {
