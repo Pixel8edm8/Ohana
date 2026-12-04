@@ -14,6 +14,7 @@ export interface PendingChange extends PersonFields {
   "@_type": "add" | "edit" | "delete";
   "@_authorId": string;
   "@_personId"?: string;
+  reason?: string;
 }
 
 export interface FamilyTree {
@@ -34,6 +35,7 @@ export interface PendingChangeInput {
   authorId: string;
   personId?: string | number;
   data?: PersonFields;
+  reason?: string;
 }
 
 export type ApprovalResult =
@@ -77,6 +79,7 @@ const rootAttributes = {
 const parser = new XMLParser(parserOptions);
 const builder = new XMLBuilder(builderOptions);
 
+//---------------------------------------------------------------------------------------
 function getNextId(items: Array<{ "@_id": string }>): string {
   const maxId = items.reduce((max, item) => {
     const parsed = Number.parseInt(item["@_id"], 10);
@@ -84,6 +87,7 @@ function getNextId(items: Array<{ "@_id": string }>): string {
   }, 0);
   return String(maxId + 1);
 }
+//---------------------------------------------------------------------------------------
 
 function getTree(trees: FamilyTree[], treeID: string | number): FamilyTree | undefined {
   return trees.find((tree) => tree["@_id"] === String(treeID));
@@ -95,6 +99,7 @@ function getChangeFields(change: PendingChange): PersonFields {
     "@_type": _type,
     "@_authorId": _authorId,
     "@_personId": _personId,
+    reason: _reason,
     ...fields
   } = change;
   return fields;
@@ -237,6 +242,7 @@ export async function submitChange(
     "@_type": change.type,
     "@_authorId": change.authorId,
     ...(change.personId === undefined ? {} : { "@_personId": String(change.personId) }),
+    ...(change.reason ? { reason: change.reason } : {}),
   };
 
   targetTree.pendingChanges.push(pendingChange);
@@ -266,6 +272,8 @@ export async function approveChange(
     return { status: "not_found" };
   }
 
+  const pendingChanges = targetTree.pendingChanges ?? [];
+
   if (change["@_type"] === "add") {
     targetTree.person ??= [];
     const person: PersonRecord = {
@@ -273,7 +281,7 @@ export async function approveChange(
       "@_id": getNextId(targetTree.person),
     };
     targetTree.person.push(person);
-    targetTree.pendingChanges = targetTree.pendingChanges.filter(
+    targetTree.pendingChanges = pendingChanges.filter(
       (item) => item["@_id"] !== change["@_id"]
     );
     await writeXML(trees);
@@ -296,7 +304,7 @@ export async function approveChange(
     );
   }
 
-  targetTree.pendingChanges = targetTree.pendingChanges.filter(
+  targetTree.pendingChanges = pendingChanges.filter(
     (item) => item["@_personId"] !== change["@_personId"]
   );
   await writeXML(trees);

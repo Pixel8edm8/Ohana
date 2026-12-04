@@ -14,6 +14,7 @@ import {
 } from "./xmlTools.js";
 const app = express();
 app.use(cors());
+app.use(express.json());
 app.use(express.text({ type: "application/xml" }));
 
 function getUser(req: Request): string {
@@ -121,10 +122,11 @@ app.post(
   "/api/trees/:treeId/changes",
   async (req: Request<TreeParams>, res: Response, next: NextFunction) => {
     try {
-      const { type, personId, data } = req.body as {
+      const { type, personId, data, reason } = req.body as {
         type?: unknown;
         personId?: string | number;
         data?: Record<string, unknown>;
+        reason?: string;
       };
 
       if (type !== "add" && personId === undefined) {
@@ -137,6 +139,7 @@ app.post(
           type: type as "add" | "edit" | "delete",
           personId,
           data,
+          reason,
           authorId: getUser(req),
         },
         getTreeId(req)
