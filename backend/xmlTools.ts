@@ -220,6 +220,12 @@ export async function removePerson(
     return false;
   }
 
+  if (targetTree.pendingChanges) {
+    targetTree.pendingChanges = targetTree.pendingChanges.filter(
+      (change) => change["@_personId"] !== targetId,
+    );
+  }
+
   await writeXML(trees);
   return true;
 }

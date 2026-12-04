@@ -29,8 +29,13 @@ export interface PersonInput {
   lastName: string;
   middleName?: string;
   suffix?: string;
+  preferredName?: string;
+  pronouns?: string;
   birthDate?: string;
   deathDate?: string;
+  isLiving?: boolean;
+  notes?: string;
+  createdAt?: string;
   bio?: string;
 }
 
@@ -101,6 +106,59 @@ export async function addTree(): Promise<Tree> {
 
   const tree = await response.json() as { "@_id": string };
   return { id: Number(tree['@_id']) };
+}
+
+export async function addPerson(
+  treeId: string | number,
+  person: PersonInput,
+): Promise<{ id: string }> {
+  const response = await fetch(
+    `http://localhost:3000/api/trees/${treeId}/people`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(person),
+    },
+  );
+
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({})) as {
+      error?: string;
+      message?: string;
+    };
+
+    throw new Error(
+      result.error ??
+      result.message ??
+      `Failed to add person (${response.status})`,
+    );
+  }
+
+  const createdPerson = await response.json() as { '@_id': string };
+  return { id: createdPerson['@_id'] };
+}
+
+export async function deletePerson(
+  treeId: string | number,
+  personId: string | number,
+): Promise<void> {
+  const response = await fetch(
+    `http://localhost:3000/api/trees/${treeId}/people/${personId}`,
+    { method: 'DELETE' },
+  );
+
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({})) as {
+      error?: string;
+      message?: string;
+    };
+
+    throw new Error(
+      result.error ??
+      result.message ??
+      `Failed to delete person (${response.status})`,
+    );
+  }
 }
 
 export async function sendToBackend(xmlData: string | null): Promise<void>

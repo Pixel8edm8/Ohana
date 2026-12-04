@@ -5,7 +5,7 @@ import {
   Users, UserRound, X,
 } from 'lucide-react'
 import XMLBuilder from 'fast-xml-builder'
-import { addTree, sendToBackend, submitSuggestion } from '../api'
+import { addPerson, addTree, deletePerson, sendToBackend } from '../api'
 import { FamilyTreeView } from './FamilyTreeView'
 import type { Member, Relationship, RelationKind, RelationType } from '../types/family'
 
@@ -340,7 +340,7 @@ function InputUI() {
     window.setTimeout(() => setNotice(''), 4500)
   }
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!treeId) {
       setNotice('The family tree is still initializing.')
@@ -368,18 +368,43 @@ if (!isLiving && deathDate) {
   }
 }
 
+    const preferred = preferredName.trim()
+    const cleanPronouns = pronouns.trim()
+    const cleanNotes = notes.trim()
+    const cleanDeathDate = isLiving ? '' : deathDate
+    const createdAt = new Date().toISOString()
+
+    let backendPerson: { id: string }
+    try {
+      backendPerson = await addPerson(treeId, {
+        firstName: cleanFirst,
+        lastName: cleanLast,
+        suffix: suffix || undefined,
+        preferredName: preferred || undefined,
+        pronouns: cleanPronouns || undefined,
+        birthDate: birthDate || undefined,
+        deathDate: cleanDeathDate || undefined,
+        isLiving,
+        notes: cleanNotes || undefined,
+        createdAt,
+      })
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not add the family member.')
+      return
+    }
+
     const newMember: Member = {
-      id: makeId(),
+      id: backendPerson.id,
       firstName: cleanFirst,
       lastName: cleanLast,
       suffix: suffix || undefined,
-      preferredName: preferredName.trim(),
-      pronouns: pronouns.trim(),
+      preferredName: preferred,
+      pronouns: cleanPronouns,
       birthDate,
-      deathDate: isLiving ? '' : deathDate,
+      deathDate: cleanDeathDate,
       isLiving,
-      notes: notes.trim(),
-      createdAt: new Date().toISOString(),
+      notes: cleanNotes,
+      createdAt,
     }
 
     const nextRelationships: Relationship[] = []
@@ -395,19 +420,6 @@ if (!isLiving && deathDate) {
         kind: inverseKind[kind], type: link.type, notes: '',
       })
     })
-
-    submitSuggestion(treeId, {
-      type: 'add',
-      data: {
-        firstName: newMember.firstName,
-        lastName: newMember.lastName,
-        birthDate: newMember.birthDate || undefined,
-        deathDate: newMember.deathDate || undefined,
-        bio: newMember.notes || undefined,
-      },
-    }).catch((error: unknown) => {
-      console.error('Failed to submit suggestion:', error)
-})
 
     setMembers((current) => [newMember, ...current])
     setRelationships((current) => [...current, ...nextRelationships])
@@ -430,11 +442,24 @@ if (!isLiving && deathDate) {
     sendToBackend(xmlString)
   }
 
-  function deleteMember(memberId: string) {
+  async function deleteMember(memberId: string) {
     const member = memberById.get(memberId)
     if (!member) return
     const confirmed = window.confirm(`Remove ${fullName(member)} and their relationship links?`)
     if (!confirmed) return
+
+    if (!treeId) {
+      setNotice('The family tree is still initializing.')
+      return
+    }
+
+    try {
+      await deletePerson(treeId, memberId)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not delete the family member.')
+      return
+    }
+
     setMembers((current) => current.filter((item) => item.id !== memberId))
     setRelationships((current) => current.filter((item) => item.fromId !== memberId && item.toId !== memberId))
   }
