@@ -194,37 +194,79 @@ export const FamilyTreeView: React.FC<FamilyTreeViewProps> = ({
   }
 
   return (
-    <div
-      data-testid="family-tree-container"
-      style={{
-        width: '100%',
-        height: 'calc(100vh - 80px)',
-        minHeight: '520px',
-        position: 'relative',
-      }}
-    >
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        nodeTypes={nodeTypes}
-        edgeTypes={edgeTypes}
-        onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
-        onConnect={(connection) => onConnectMembers?.(connection)}
-        onNodeClick={(_, node) => {
-          const member = (node.data as FamilyMemberNodeData | undefined)?.member;
-          if (member && onSelectMember) {
-            onSelectMember(member);
-          }
-        }}
-        fitView
-        fitViewOptions={{ padding: 0.2 }}
-        proOptions={{ hideAttribution: true }}
-      >
-        <Background gap={20} color="#e2e8f0" />
-        <Controls position="bottom-left" />
-        <GenealogyLegend activeCategories={activeCategories} />
-      </ReactFlow>
+    <div style={{ width: '100%' }}>
+      <div style={{ marginBottom: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            type="button"
+            onClick={handleCreateLink}
+            style={{
+              padding: '9px 18px',
+              backgroundColor: '#ffffff',
+              border: '1px solid #cbd5e1',
+              borderRadius: 8,
+              color: '#334155',
+              fontSize: 14,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            {linkCopied ? 'Copied!' : 'Create Link'}
+          </button>
+        </div>
+
+        {treeLink && (
+          <div style={{ marginTop: 10 }}>
+            <input
+              type="text"
+              value={treeLink}
+              readOnly
+              onClick={(event) => event.currentTarget.select()}
+              style={{
+                width: '100%',
+                padding: 10,
+                border: '1px solid #cbd5e1',
+                borderRadius: 8,
+                fontSize: 13,
+              }}
+            />
+
+            <small style={{ color: '#64748b' }}>
+              {linkCopied
+                ? 'Link copied to clipboard!'
+                : 'Select and copy the link above.'}
+            </small>
+          </div>
+        )}
+      </div>
+
+      <div style={{ width: '100%', height: 600, border: '1px solid #e2e8f0', borderRadius: 12, overflow: 'hidden' }}>
+         <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          onNodesChange={onNodesChange}
+          onEdgesChange={onEdgesChange}
+          onConnect={handleConnect}
+          onNodeClick={(_, node) => {
+          setSelectedPerson(toSuggestionPerson(node.data.member))
+          }}
+          connectionMode={ConnectionMode.Loose}
+          fitView
+          fitViewOptions={{ padding: 0.2 }}
+          >
+        <Background gap={16} color="#e2e8f0" />
+        <Controls />
+        <MiniMap zoomable pannable />
+        </ReactFlow>
+        {selectedPerson && treeId && (
+        <PersonSuggestionFeature
+        person={selectedPerson}
+        treeId={treeId}
+        onClose={() => setSelectedPerson(null)}
+      />
+)}
+      </div>
     </div>
   );
 };

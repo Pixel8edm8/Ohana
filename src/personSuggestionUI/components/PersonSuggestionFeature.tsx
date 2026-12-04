@@ -6,11 +6,13 @@ import { submitPersonSuggestion } from "../services/suggestionService";
 
 interface Props {
   person: Person | null;
+  treeId: string;
   onClose: () => void;
 }
 
 interface SuggestionFormProps {
   person: Person;
+  treeId: string;
   onClose: () => void;
 }
 
@@ -24,7 +26,7 @@ type toEdit =
   | "isLiving"
   | "notes";
 
-export default function PersonSuggestionFeature({ person, onClose }: Props) {
+export default function PersonSuggestionFeature({ person, treeId, onClose }: Props) {
   const [showForm, setShowForm] = useState(false);
 
   if (!person) return null;
@@ -54,10 +56,10 @@ export default function PersonSuggestionFeature({ person, onClose }: Props) {
     );
   }
 
-  return <SuggestionForm person={person} onClose={close} />;
+  return <SuggestionForm person={person} treeId={treeId} onClose={close} />;
 }
 
-function SuggestionForm({ person, onClose }: SuggestionFormProps) {
+function SuggestionForm({ person, treeId, onClose }: SuggestionFormProps) {
   const [form, setForm] = useState({
     firstName: person.firstName ?? "",
     lastName: person.lastName ?? "",
@@ -94,7 +96,7 @@ function SuggestionForm({ person, onClose }: SuggestionFormProps) {
 
     try {
       setLoading(true);
-      await submitPersonSuggestion(person.id, changes, reason.trim());
+      await submitPersonSuggestion(treeId, person.id, changes, reason.trim());
       setSubmitted(true);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not submit suggestion.");

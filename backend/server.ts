@@ -13,97 +13,33 @@ import {
   readXML,
   removeFamily,
   removePerson,
-  removeRelationship,
-  reviewSuggestion,
-  writeXML,
-  XML_PATH,
-  type Person,
-  type Relationship,
-  type TreeSuggestion,
-} from './xmlTools.js';
+  submitChange,
+} from "./xmlTools.js";
+const app = express();
+app.use(cors());
+app.use(express.json());
+app.use(express.text({ type: "application/xml" }));
 
-const PORT = Number(process.env.PORT ?? 3001);
+function getUser(req: Request): string {
+  return req.header("authorization")?.replace("Bearer ", "") || "placeholder-user";
+}
 
-export function createApp(filePath = XML_PATH) {
-  const app = express();
+type TreeParams = { treeId: string };
+type PersonParams = TreeParams & { id: string };
+type ChangeParams = TreeParams & { changeId: string };
 
-  app.use(cors());
-  app.use(express.json({ limit: '2mb' }));
+function getTreeId(req: Request<TreeParams>): string {
+  return req.params.treeId;
+}
 
-  // ==========================================================================
-  // Preserved Existing Routes (`/api/family`, `/api/tree`, `/api/people`)
-  // ==========================================================================
-
-  app.get('/api/family', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const treeId = typeof req.query.treeId === 'string' ? req.query.treeId : DEFAULT_TREE_ID;
-      const xmlData = await readXML(filePath);
-      const tree =
-        xmlData.families.tree.find((t) => t.id === treeId) ?? xmlData.families.tree[0];
-
-      res.status(200).json({
-        members: tree?.people ?? [],
-        relationships: tree?.relationships ?? [],
-        suggestions: tree?.suggestions ?? [],
-      });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.post('/api/family', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const treeId = typeof req.body?.treeId === 'string' ? req.body.treeId : DEFAULT_TREE_ID;
-      const xmlData = await readXML(filePath);
-      const existing = xmlData.families.tree.find((t) => t.id === treeId);
-
-      const saved = await addFamily(
-        {
-          id: treeId,
-          name: typeof req.body?.name === 'string' ? req.body.name : existing?.name,
-          people: Array.isArray(req.body?.members)
-            ? (req.body.members as Person[])
-            : Array.isArray(req.body?.people)
-              ? (req.body.people as Person[])
-              : (existing?.people ?? []),
-          relationships: Array.isArray(req.body?.relationships)
-            ? (req.body.relationships as Relationship[])
-            : (existing?.relationships ?? []),
-          suggestions: Array.isArray(req.body?.suggestions)
-            ? (req.body.suggestions as TreeSuggestion[])
-            : (existing?.suggestions ?? []),
-        },
-        filePath
-      );
-
-      res.status(200).json({
-        members: saved.people,
-        relationships: saved.relationships,
-        suggestions: saved.suggestions,
-      });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/tree', async (_req: Request, res: Response, next: NextFunction) => {
-    try {
-      const xmlData = await readXML(filePath);
-      res.status(200).json(xmlData.families.tree);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.post('/api/tree', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const id = typeof req.body?.id === 'string' && req.body.id ? req.body.id : `tree-${Date.now()}`;
-      const tree = await addTree(id, req.body?.name, filePath);
-      res.status(201).json(tree);
-    } catch (err) {
-      next(err);
-    }
-  });
+app.post("/api/trees", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const tree = await addTree(getUser(req));
+    res.status(201).json(tree);
+  } catch (err) {
+    next(err);
+  }
+});
 
   app.delete('/api/tree/:id', async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -206,12 +142,11 @@ export function createApp(filePath = XML_PATH) {
 
   app.delete('/api/relationships/:id', async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const id = decodeURIComponent(req.params.id ?? '');
-      const body = (typeof req.body === 'object' && req.body !== null ? req.body : {}) as {
-        fromId?: string;
-        toId?: string;
-        kind?: string;
-        treeId?: string;
+      const { type, personId, data, reason } = req.body as {
+        type?: unknown;
+        personId?: string | number;
+        data?: Record<string, unknown>;
+        reason?: string;
       };
 
       const { tree, deletedCount } = await removeRelationship(
@@ -225,30 +160,15 @@ export function createApp(filePath = XML_PATH) {
         return;
       }
 
-      res.status(200).json({
-        members: tree.people,
-        relationships: tree.relationships,
-        suggestions: tree.suggestions,
-      });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.delete('/api/relationships', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const body = (typeof req.body === 'object' && req.body !== null ? req.body : {}) as {
-        id?: string;
-        fromId?: string;
-        toId?: string;
-        kind?: string;
-        treeId?: string;
-      };
-
-      const { tree, deletedCount } = await removeRelationship(
-        { id: body.id, fromId: body.fromId, toId: body.toId, kind: body.kind },
-        body.treeId ?? DEFAULT_TREE_ID,
-        filePath
+      const change = await submitChange(
+        {
+          type: type as "add" | "edit" | "delete",
+          personId,
+          data,
+          reason,
+          authorId: getUser(req),
+        },
+        getTreeId(req)
       );
 
       if (deletedCount === 0) {

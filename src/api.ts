@@ -1,188 +1,115 @@
-import { XMLParser } from 'fast-xml-parser';
-import type { Member, Relationship } from './types/family';
-
-export const MEMBER_STORAGE_KEY = 'ohana-family-members-v1';
-export const RELATION_STORAGE_KEY = 'ohana-family-relationships-v1';
-
-const getApiBaseUrl = (): string =>
-  window.__ENV__?.VITE_API_URL || import.meta.env.VITE_API_URL || '/api';
-
-const xmlParser = new XMLParser({
-  ignoreAttributes: false,
-  attributeNamePrefix: '',
-  // Ensure single-element XML lists still parse as arrays
-  isArray: (tagName) => tagName === 'member' || tagName === 'relationship',
-});
-
-export interface FamilyDatabasePayload {
-  members: Member[];
-  relationships: Relationship[];
+export interface Person {
+	id: number;
+	firstName: string | undefined;
+	middlename: string | undefined;
+	lastName: string | undefined;
+	suffix: string | undefined;
+	birthDate: string | undefined;
+	deathDate: string | undefined;
+	bio: string | undefined;
 }
 
-/**
- * Transmits XML or JSON family tree payloads to the Express backend with session cookies.
- * Supports both `sendToBackend(payload)` and `sendToBackend(endpoint, payload, method)`.
- */
-export async function sendToBackend<T = unknown>(
-  payloadOrEndpoint: string | Record<string, unknown>,
-  maybePayload?: unknown,
-  method = 'POST'
-): Promise<T> {
-  const baseUrl = getApiBaseUrl().replace(/\/$/, '');
-  const hasExplicitEndpoint =
-    typeof payloadOrEndpoint === 'string' &&
-    (payloadOrEndpoint.startsWith('/') || payloadOrEndpoint.startsWith('http'));
+interface ApiPerson {
+  "@_id": string;
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  suffix?: string;
+  birthDate?: string;
+  deathDate?: string;
+  bio?: string;
+}
 
-  const url = hasExplicitEndpoint
-    ? payloadOrEndpoint.startsWith('http')
-      ? payloadOrEndpoint
-      : `${baseUrl}${payloadOrEndpoint}`
-    : `${baseUrl}/family`;
+export interface Tree {
+  id: number;
+}
 
-  const payload = hasExplicitEndpoint ? maybePayload : payloadOrEndpoint;
-  const isXmlString = typeof payload === 'string' && payload.trim().startsWith('<');
+export interface PersonInput {
+  firstName: string;
+  lastName: string;
+  middleName?: string;
+  suffix?: string;
+  birthDate?: string;
+  deathDate?: string;
+  bio?: string;
+}
 
-  const headers: Record<string, string> = {};
-  let body: string | undefined;
+export interface SuggestionInput {
+  type: "add" | "edit" | "delete"
+  personId?: string | number
+  data?: Record<string, unknown>
+}
 
-  if (payload !== undefined) {
-    if (typeof payload === 'string') {
-      headers['Content-Type'] = isXmlString ? 'application/xml' : 'text/plain';
-      body = payload;
-    } else {
-      headers['Content-Type'] = 'application/json';
-      body = JSON.stringify(payload);
-    }
-  }
-
-  const response = await fetch(url, {
-    method,
-    credentials: 'include',
-    headers,
-    body,
-  });
+export async function submitSuggestion(
+  treeId: string | number,
+  suggestion: SuggestionInput,
+): Promise<void> {
+  const response = await fetch(
+    `http://localhost:3000/api/trees/${treeId}/changes`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(suggestion),
+    },
+  )
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => response.statusText);
-    throw new Error(`Backend request failed (${response.status}): ${errorText || response.statusText}`);
-  }
+    const result = await response.json().catch(() => ({})) as {
+      error?: string
+      message?: string
+    }
 
-  const contentType = response.headers.get('content-type') ?? '';
-  if (contentType.includes('application/json')) {
-    return (await response.json()) as T;
+    throw new Error(
+      result.error ??
+      result.message ??
+      `Failed to submit suggestion (${response.status})`,
+    )
   }
-
-  return (await response.text()) as unknown as T;
 }
 
-/**
- * Normalizes raw member records from XML or JSON into strict `Member` objects.
- */
-export function normalizeMembers(rawList: unknown): Member[] {
-  if (!Array.isArray(rawList)) return [];
+export async function loadDatabase(treeId: string | number): Promise<Person[]> {
+  try {
+      const response = await fetch(`http://localhost:3000/api/trees/${treeId}/people`);
+    if (!response.ok) throw new Error(`Failed to load people (${response.status})`);
 
-  return rawList
-    .filter(
-      (item): item is Record<string, unknown> =>
-        typeof item === 'object' && item !== null && typeof item.id === 'string'
-    )
-    .map((item) => {
-      const deathDate = typeof item.deathDate === 'string' && item.deathDate ? item.deathDate : undefined;
-      const parsedLiving =
-        typeof item.isLiving === 'boolean'
-          ? item.isLiving
-          : typeof item.isLiving === 'string'
-            ? item.isLiving.toLowerCase() === 'true'
-            : !deathDate;
-
-      return {
-        id: String(item.id),
-        firstName: typeof item.firstName === 'string' ? item.firstName : 'Unknown',
-        lastName: typeof item.lastName === 'string' ? item.lastName : '',
-        preferredName:
-          typeof item.preferredName === 'string' && item.preferredName ? item.preferredName : undefined,
-        pronouns: typeof item.pronouns === 'string' && item.pronouns ? item.pronouns : undefined,
-        birthDate: typeof item.birthDate === 'string' && item.birthDate ? item.birthDate : undefined,
-        deathDate,
-        isLiving: parsedLiving,
-        notes: typeof item.notes === 'string' && item.notes ? item.notes : undefined,
-      };
-    });
-}
-
-/**
- * Normalizes raw relationship records (`fromId`, `toId`, `kind`, `type`) from XML or JSON.
- */
-export function normalizeRelationships(rawList: unknown): Relationship[] {
-  if (!Array.isArray(rawList)) return [];
-
-  return rawList
-    .filter(
-      (item): item is Record<string, unknown> =>
-        typeof item === 'object' &&
-        item !== null &&
-        typeof item.fromId === 'string' &&
-        typeof item.toId === 'string'
-    )
-    .map((item, idx) => ({
-      id: typeof item.id === 'string' && item.id ? item.id : `rel-${item.fromId}-${item.toId}-${idx}`,
-      fromId: String(item.fromId),
-      toId: String(item.toId),
-      kind: typeof item.kind === 'string' ? item.kind : 'Parent',
-      type: typeof item.type === 'string' ? item.type : 'Biological',
-      notes: typeof item.notes === 'string' && item.notes ? item.notes : undefined,
+    const people = await response.json() as ApiPerson[];
+    return people.map((person) => ({
+      id: Number(person['@_id']),
+      firstName: person.firstName,
+      middlename: person.middleName,
+      lastName: person.lastName,
+      suffix: person.suffix,
+      birthDate: person.birthDate,
+      deathDate: person.deathDate,
+      bio: person.bio,
     }));
-}
-
-/**
- * Parses an Ohana XML document (`<family><members>...</members><relationships>...</relationships></family>`)
- * into typed `Member[]` and `Relationship[]` arrays.
- */
-export function parseOhanaXmlPayload(xmlText: string): FamilyDatabasePayload {
-  const parsed = xmlParser.parse(xmlText) as {
-    family?: {
-      members?: { member?: unknown[] };
-      relationships?: { relationship?: unknown[] };
-    };
-  };
-
-  const rawMembers = parsed?.family?.members?.member ?? [];
-  const rawRelationships = parsed?.family?.relationships?.relationship ?? [];
-
-  return {
-    members: normalizeMembers(rawMembers),
-    relationships: normalizeRelationships(rawRelationships),
-  };
-}
-
-/**
- * Reads cached family tree data from `localStorage` if the backend database is unreachable.
- */
-export function readLocalFamilyStorage(): FamilyDatabasePayload {
-  try {
-    const rawMembers = localStorage.getItem(MEMBER_STORAGE_KEY);
-    const rawRelations = localStorage.getItem(RELATION_STORAGE_KEY);
-    return {
-      members: rawMembers ? normalizeMembers(JSON.parse(rawMembers)) : [],
-      relationships: rawRelations ? normalizeRelationships(JSON.parse(rawRelations)) : [],
-    };
-  } catch {
-    return { members: [], relationships: [] };
+  } catch (error) {
+    console.error('Failed to acquire data:', error);
+    return [];
   }
 }
 
-/**
- * Fetches all members and relationships from the Ohana backend database.
- * Handles both XML and JSON responses and falls back to local storage on network failure.
- */
-export async function fetchFamilyDatabaseData(): Promise<FamilyDatabasePayload> {
-  const baseUrl = getApiBaseUrl().replace(/\/$/, '');
+export async function addTree(): Promise<Tree> {
+  const response = await fetch('http://localhost:3000/api/trees', { method: 'POST' });
 
-  try {
-    const response = await fetch(`${baseUrl}/family`, {
-      credentials: 'include',
-      headers: { Accept: 'application/xml, application/json' },
-    });
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({})) as { error?: string; message?: string };
+    throw new Error(result.error ?? result.message ?? `Failed to create tree (${response.status})`);
+  }
+
+  const tree = await response.json() as { "@_id": string };
+  return { id: Number(tree['@_id']) };
+}
+
+export async function sendToBackend(xmlData: string | null): Promise<void>
+{
+  const response = await fetch(`http://localhost:3000/api/trees/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/xml' },
+    body: xmlData
+  });
 
     if (!response.ok) {
       throw new Error(`Database request failed (${response.status} ${response.statusText})`);
