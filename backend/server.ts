@@ -1,3 +1,10 @@
+// dotenv first: `npm run dev:api` runs plain node, which never reads .env
+// on its own — without this, GOOGLE_CLIENT_ID from the project's .env
+// never reaches the process and every token is a 503 (AUTH_NOT_CONFIGURED),
+// even though the value is sitting in the file. (Docker Compose passes it
+// through `environment:` instead, so containers never hit this.) The
+// frontend's VITE_* values don't need this — Vite loads .env itself.
+import 'dotenv/config';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 import {

@@ -17,7 +17,7 @@ services:
       - OHANA_XML_PATH=/app/backend/Ohana.xml
       # Same Google client id as the frontend's VITE_GOOGLE_CLIENT_ID
       # (from .env); the API verifies ID tokens against it to decide who
-      # owns each tree. Unset = dev mode: no ownership is enforced.
+      # owns each tree. Unset = admin actions fail with 503.
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
     restart: unless-stopped
 
