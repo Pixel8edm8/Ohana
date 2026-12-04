@@ -1,12 +1,6 @@
-export type RelationKind = 'Parent' | 'Child' | 'Sibling' | 'Spouse' | (string & {});
+export type RelationKind = 'Parent' | 'Child' | 'Ward' | 'Guardian' | 'Spouse';
 
-export type RelationType =
-  | 'Biological'
-  | 'Adoptive'
-  | 'Step'
-  | 'Foster'
-  | 'In-law'
-  | (string & {});
+export type RelationType = RelationKind | (string & {});
 
 export interface Member {
   id: string;
@@ -30,24 +24,31 @@ export interface Relationship {
 }
 
 /**
- * Authenticated Google user profile returned by `/api/auth/google` and `/api/auth/me`.
+ * Collaborator suggestion persisted in `Ohana.xml` under `<suggestion>`.
  */
-export interface AuthUser {
-  sub: string;
-  email: string;
-  name: string;
-  picture?: string;
+export type SuggestionAction =
+  | 'add-member'
+  | 'add-relationship'
+  | 'edit-member'
+  | 'delete-relationship';
+
+export type SuggestionStatus = 'pending' | 'approved' | 'rejected';
+
+export interface TreeSuggestion {
+  id: string;
+  action: SuggestionAction;
+  status: SuggestionStatus;
+  submittedBy: string;
+  createdAt: string;
+  notes?: string;
+  member?: Partial<Member>;
+  relationship?: Partial<Relationship>;
 }
 
-export type GenealogyLinkCategory =
-  | 'biological-descent'
-  | 'adoptive-descent'
-  | 'foster-descent'
-  | 'step-descent'
-  | 'marriage'
-  | 'divorced'
-  | 'in-law'
-  | 'sibling';
+/**
+ * Normalized visual categories covering only Parent/Child, Guardian/Ward, and Spouse.
+ */
+export type GenealogyLinkCategory = 'parent-child' | 'guardian-ward' | 'spouse';
 
 export interface GenealogySymbolSpec {
   category: GenealogyLinkCategory;
