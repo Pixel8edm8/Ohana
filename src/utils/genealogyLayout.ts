@@ -5,72 +5,56 @@ import type {
   GenealogySymbolSpec,
   Member,
   Relationship,
+  RelationKind,
 } from '../types/family';
 
 export const NODE_WIDTH = 215;
 export const NODE_HEIGHT = 88;
 
+export const ALLOWED_RELATION_KINDS: readonly RelationKind[] = [
+  'Parent',
+  'Child',
+  'Ward',
+  'Guardian',
+  'Spouse',
+] as const;
+
+export function isAllowedRelationKind(value: unknown): value is RelationKind {
+  return (
+    typeof value === 'string' &&
+    ALLOWED_RELATION_KINDS.some((allowed) => allowed.toLowerCase() === value.trim().toLowerCase())
+  );
+}
+
+export function normalizeRelationKind(value: string): RelationKind | null {
+  const match = ALLOWED_RELATION_KINDS.find(
+    (allowed) => allowed.toLowerCase() === value.trim().toLowerCase()
+  );
+  return match ?? null;
+}
+
 /**
- * Official genealogical symbols (NGS / BCG standard notation) mapped to Ohana relationship categories.
- * Shared between `GenealogyEdge` (mid-link badge) and `GenealogyLegend` (bottom-right key).
+ * Genealogical link symbols for Parent/Child, Guardian/Ward, and Spouse only.
  */
 export const GENEALOGY_SYMBOLS: Record<GenealogyLinkCategory, GenealogySymbolSpec> = {
-  'biological-descent': {
-    category: 'biological-descent',
-    label: 'Biological Parent / Child',
+  'parent-child': {
+    category: 'parent-child',
+    label: 'Parent / Child',
     symbolNotation: '│',
-    description: 'Solid vertical descent line between biological parent and child',
+    description: 'Solid vertical descent line between parent and child',
   },
-  'adoptive-descent': {
-    category: 'adoptive-descent',
-    label: 'Adoptive Parent / Child',
-    symbolNotation: '[ ]',
-    description: 'Dashed line with square brackets [ ] denoting legal adoption',
-    strokeDasharray: '6 4',
-  },
-  'foster-descent': {
-    category: 'foster-descent',
-    label: 'Foster Parent / Child',
-    symbolNotation: '( )',
-    description: 'Dotted line with parentheses ( ) denoting foster care or guardianship',
-    strokeDasharray: '2 4',
-  },
-  'step-descent': {
-    category: 'step-descent',
-    label: 'Step-Parent / Step-Child',
-    symbolNotation: '◇',
-    description: 'Dashed line with diamond ◇ denoting step-parentage',
-    strokeDasharray: '4 3',
-  },
-  marriage: {
-    category: 'marriage',
-    label: 'Spouse / Marriage',
-    symbolNotation: '=',
-    description: 'Double horizontal bar (=) denoting marriage or spouse partnership',
-    isHorizontalPeer: true,
-  },
-  divorced: {
-    category: 'divorced',
-    label: 'Divorced / Former Spouse',
-    symbolNotation: '≠',
-    description: 'Slashed double bar (≠) denoting divorce or separation',
+  'guardian-ward': {
+    category: 'guardian-ward',
+    label: 'Guardian / Ward',
+    symbolNotation: '[G]',
+    description: 'Dashed vertical line with guardian badge [G] between guardian and ward',
     strokeDasharray: '5 3',
-    isHorizontalPeer: true,
   },
-  'in-law': {
-    category: 'in-law',
-    label: 'In-Law / Extended Tie',
-    symbolNotation: '⚭',
-    description: 'Interlocked rings (⚭) denoting affinity / in-law family tie',
-    strokeDasharray: '4 2',
-    isHorizontalPeer: true,
-  },
-  sibling: {
-    category: 'sibling',
-    label: 'Sibling',
-    symbolNotation: '↔',
-    description: 'Horizontal double arrow (↔) connecting siblings in the same generation',
-    strokeDasharray: '3 3',
+  spouse: {
+    category: 'spouse',
+    label: 'Spouse',
+    symbolNotation: '=',
+    description: 'Double horizontal bar (=) connecting spouses in the same generation',
     isHorizontalPeer: true,
   },
 };
@@ -87,42 +71,24 @@ export interface GenealogyEdgeData extends Record<string, unknown> {
 }
 
 /**
- * Maps a `Relationship` record (`kind` + `type` + optional `notes`) to a standardized
- * genealogical symbol category.
+ * Maps a `Relationship` (`Parent`, `Child`, `Guardian`, `Ward`, or `Spouse`) to its link category.
  */
-export function classifyRelationship(rel: Relationship): GenealogyLinkCategory {
-  const kind = rel.kind.trim().toLowerCase();
-  const relType = rel.type.trim().toLowerCase();
-  const notes = (rel.notes ?? '').trim().toLowerCase();
+export function classifyRelationship(rel: Relationship): GenealogyLinkCategory | null {
+  const kind = normalizeRelationKind(rel.kind);
+  if (!kind) return null;
 
-  if (relType === 'in-law' || notes.includes('in-law')) {
-    return 'in-law';
+  if (kind === 'Spouse') {
+    return 'spouse';
   }
-
-  if (kind === 'spouse') {
-    if (relType.includes('divorc') || relType.includes('separat') || notes.includes('divorc')) {
-      return 'divorced';
-    }
-    return 'marriage';
+  if (kind === 'Guardian' || kind === 'Ward') {
+    return 'guardian-ward';
   }
-
-  if (kind === 'sibling') {
-    return 'sibling';
-  }
-
-  // Vertical lineage (`Parent` or `Child`)
-  if (relType.includes('adopt')) return 'adoptive-descent';
-  if (relType.includes('foster')) return 'foster-descent';
-  if (relType.includes('step')) return 'step-descent';
-
-  return 'biological-descent';
+  return 'parent-child';
 }
 
 /**
- * Deduplicates bidirectional Ohana `Relationship` rows (`fromId` <-> `toId`) into
- * canonical React Flow edges:
- * - `Parent` / `Child` links always orient top-to-bottom (`parent -> child`)
- * - `Spouse` / `Sibling` / `In-law` links orient left-to-right on the same tier
+ * Deduplicates reciprocal Ohana `Relationship` records (`Parent`/`Child`, `Guardian`/`Ward`, `Spouse`)
+ * into canonical React Flow edges. Any non-allowed relation kind is ignored.
  */
 export function buildCanonicalGenealogyEdges(
   members: Member[],
@@ -137,16 +103,19 @@ export function buildCanonicalGenealogyEdges(
       continue;
     }
 
-    const kind = rel.kind.trim().toLowerCase();
+    const normalizedKind = normalizeRelationKind(rel.kind);
     const category = classifyRelationship(rel);
+    if (!normalizedKind || !category) {
+      continue;
+    }
+
     const spec = GENEALOGY_SYMBOLS[category];
 
-    // Normalize direction so vertical descent edges always flow FROM parent TO child
-    const isChildToParent = kind === 'child';
-    const source = isChildToParent ? rel.toId : rel.fromId;
-    const target = isChildToParent ? rel.fromId : rel.toId;
+    // Orient vertical links from senior role (`Parent` / `Guardian`) to dependent role (`Child` / `Ward`)
+    const isDependentToSenior = normalizedKind === 'Child' || normalizedKind === 'Ward';
+    const source = isDependentToSenior ? rel.toId : rel.fromId;
+    const target = isDependentToSenior ? rel.fromId : rel.toId;
 
-    // Peer links use sorted IDs so reciprocal spouse/sibling records collapse into one edge
     const dedupeKey = spec.isHorizontalPeer
       ? `peer:${[source, target].sort().join('--')}:${category}`
       : `desc:${source}->${target}:${category}`;
@@ -162,7 +131,7 @@ export function buildCanonicalGenealogyEdges(
       sourceHandle: spec.isHorizontalPeer ? 'right' : 'bottom',
       targetHandle: spec.isHorizontalPeer ? 'left' : 'top',
       data: {
-        relationship: rel,
+        relationship: { ...rel, kind: normalizedKind },
         category,
         spec,
       },
@@ -173,8 +142,8 @@ export function buildCanonicalGenealogyEdges(
 }
 
 /**
- * Assigns each member a zero-based generation tier (`0` = eldest ancestors) so
- * descendants appear below ancestors and spouses/siblings align horizontally.
+ * Assigns each member a zero-based generation tier (`0` = eldest) so children and wards
+ * sit below their parents and guardians, while spouses align horizontally.
  */
 export function computeGenerations(
   members: Member[],
@@ -190,10 +159,10 @@ export function computeGenerations(
     let changed = false;
 
     for (const edge of descentEdges) {
-      const parentGen = generations.get(edge.source) ?? 0;
-      const childGen = generations.get(edge.target) ?? 0;
-      if (childGen <= parentGen) {
-        generations.set(edge.target, parentGen + 1);
+      const seniorGen = generations.get(edge.source) ?? 0;
+      const dependentGen = generations.get(edge.target) ?? 0;
+      if (dependentGen <= seniorGen) {
+        generations.set(edge.target, seniorGen + 1);
         changed = true;
       }
     }
@@ -239,7 +208,6 @@ export async function layoutFamilyTree(
     },
   }));
 
-  // Route only top-down parent->child links through ELK hierarchy so horizontal spouse links stay flat
   const elkEdges: ElkExtendedEdge[] = edges
     .filter((edge) => !edge.data?.spec.isHorizontalPeer)
     .map((edge) => ({
