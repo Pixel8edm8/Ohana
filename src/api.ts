@@ -33,6 +33,42 @@ export interface PersonInput {
   deathDate?: string;
   bio?: string;
 }
+
+export interface SuggestionInput {
+  type: "add" | "edit" | "delete"
+  personId?: string | number
+  data?: Record<string, unknown>
+}
+
+export async function submitSuggestion(
+  treeId: string | number,
+  suggestion: SuggestionInput,
+): Promise<void> {
+  const response = await fetch(
+    `http://localhost:3000/api/trees/${treeId}/changes`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(suggestion),
+    },
+  )
+
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({})) as {
+      error?: string
+      message?: string
+    }
+
+    throw new Error(
+      result.error ??
+      result.message ??
+      `Failed to submit suggestion (${response.status})`,
+    )
+  }
+}
+
 export async function loadDatabase(treeId: string | number): Promise<Person[]> {
   try {
       const response = await fetch(`http://localhost:3000/api/trees/${treeId}/people`);

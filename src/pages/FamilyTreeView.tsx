@@ -346,9 +346,10 @@ export function FamilyTreeView({
         <Controls />
         <MiniMap zoomable pannable />
         </ReactFlow>
-        {selectedPerson && (
+        {selectedPerson && treeId && (
         <PersonSuggestionFeature
         person={selectedPerson}
+        treeId={treeId}
         onClose={() => setSelectedPerson(null)}
       />
 )}

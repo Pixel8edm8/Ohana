@@ -7,6 +7,7 @@ import {
 import XMLBuilder from 'fast-xml-builder'
 import { sendToBackend } from '../api'
 import { FamilyTreeView } from './FamilyTreeView'
+import { submitSuggestion } from '../api'
 import type { Member, Relationship, RelationKind, RelationType } from '../types/family'
 
 type RelationshipDraft = {
@@ -258,6 +259,18 @@ function InputUI() {
       relationships: nextRelationships.length > 0 ? { relationship: nextRelationships } : undefined,
     })
     sendToBackend(xmlString)
+submitSuggestion(treeId, {
+  type: 'add',
+  data: {
+    firstName: newMember.firstName,
+    lastName: newMember.lastName,
+    birthDate: newMember.birthDate || undefined,
+    deathDate: newMember.deathDate || undefined,
+    bio: newMember.notes || undefined,
+  },
+}).catch((error: unknown) => {
+  console.error('Failed to submit suggestion:', error)
+})
 
     setMembers((current) => [newMember, ...current])
     setRelationships((current) => [...current, ...nextRelationships])
