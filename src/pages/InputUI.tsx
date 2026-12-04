@@ -70,7 +70,7 @@ function initials(member: Member) {
 }
 
 function fullName(member: Member) {
-  return `${member.preferredName || member.firstName} ${member.lastName}`.trim()
+  return `${member.preferredName || member.firstName} ${member.lastName}${member.suffix ? ` ${member.suffix}` : ''}`.trim()
 }
 
 function formatDate(value: string) {
@@ -79,6 +79,66 @@ function formatDate(value: string) {
   return Number.isNaN(date.getTime())
     ? value
     : new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }).format(date)
+}
+function getTodayDate() {
+  const today = new Date()
+  const year = today.getFullYear()
+  const month = String(today.getMonth() + 1).padStart(2, '0')
+  const day = String(today.getDate()).padStart(2, '0')
+
+  return `${year}-${month}-${day}`
+}
+
+function getBiologicalAncestors(
+  personId: string,
+  relationships: Relationship[]
+) {
+  const ancestors = new Map<string, number>()
+  const queue = [{ id: personId, distance: 0 }]
+
+  while (queue.length > 0) {
+    const current = queue.shift()!
+
+    const parents = relationships.filter(
+      (r) =>
+        r.toId === current.id &&
+        r.kind === 'Parent' &&
+        r.type === 'Biological'
+    )
+
+    parents.forEach((parent) => {
+      if (!ancestors.has(parent.fromId)) {
+        const distance = current.distance + 1
+        ancestors.set(parent.fromId, distance)
+        queue.push({ id: parent.fromId, distance })
+      }
+    })
+  }
+
+  return ancestors
+}
+
+function hasMarriageConflict(
+  firstId: string,
+  secondId: string,
+  relationships: Relationship[]
+) {
+  const first = getBiologicalAncestors(firstId, relationships)
+  const second = getBiologicalAncestors(secondId, relationships)
+
+  // Direct ancestors or descendants
+  if (first.has(secondId) || second.has(firstId)) return true
+
+  // Shared parent or grandparent
+  for (const [ancestor, distance] of first) {
+    const otherDistance = second.get(ancestor)
+
+    if (otherDistance !== undefined && distance <= 2 && otherDistance <= 2) {
+      return true
+    }
+  }
+
+  return false
 }
 
 function InputUI() {
@@ -94,6 +154,7 @@ function InputUI() {
 
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
+  const [suffix, setSuffix] = useState<Member['suffix'] | ''>('')
   const [preferredName, setPreferredName] = useState('')
   const [pronouns, setPronouns] = useState('')
   const [birthDate, setBirthDate] = useState('')
@@ -181,6 +242,7 @@ function InputUI() {
   function resetForm() {
     setFirstName('')
     setLastName('')
+    setSuffix('')
     setPreferredName('')
     setPronouns('')
     setBirthDate('')
@@ -215,8 +277,38 @@ function InputUI() {
     const fromMember = memberById.get(connectFromId)
     const toMember = memberById.get(connectToId)
     if (!fromMember || !toMember) return
+    if (
+  connectKind === 'Spouse / partner' &&
+  hasMarriageConflict(connectFromId, connectToId, relationships)
+) {
+  setNotice(
+    'Marriage is not allowed between close biological relatives.'
+  )
+  return
+}
 
     const kind = connectKind as RelationKind
+      const alreadyExists = relationships.some(
+    (relationship) =>
+      relationship.type === connectType &&
+      (
+      (
+        relationship.fromId === connectFromId &&
+        relationship.toId === connectToId &&
+        relationship.kind === kind
+      ) ||
+      (
+        relationship.fromId === connectToId &&
+        relationship.toId === connectFromId &&
+        relationship.kind === inverseKind[kind]
+      )
+    )
+)
+
+  if (alreadyExists) {
+  setNotice('This relationship already exists.')
+  return
+}
     const nextRelationships: Relationship[] = [
       {
         id: makeId(),
@@ -257,11 +349,30 @@ function InputUI() {
     const cleanFirst = firstName.trim()
     const cleanLast = lastName.trim()
     if (!cleanFirst || !cleanLast) return
+    const today = getTodayDate()
+
+if (birthDate && birthDate > today) {
+  setNotice('Date of birth cannot be in the future.')
+  return
+}
+
+if (!isLiving && deathDate) {
+  if (deathDate > today) {
+    setNotice('Date of passing cannot be in the future.')
+    return
+  }
+
+  if (birthDate && deathDate < birthDate) {
+    setNotice('Date of passing cannot be before the date of birth.')
+    return
+  }
+}
 
     const newMember: Member = {
       id: makeId(),
       firstName: cleanFirst,
       lastName: cleanLast,
+      suffix: suffix || undefined,
       preferredName: preferredName.trim(),
       pronouns: pronouns.trim(),
       birthDate,
@@ -525,6 +636,18 @@ function InputUI() {
                       <span>Last name <b>*</b></span>
                       <input value={lastName} onChange={(event) => setLastName(event.target.value)} placeholder="Cruise" required />
                     </label>
+                      <label className="field">
+                      <span>Suffix <small>Optional</small></span>
+                       <select value={suffix} onChange={(event) => setSuffix(event.target.value as Member['suffix'] | '')}>
+                       <option value="">None</option>
+                       <option value="Jr.">Jr.</option>
+                       <option value="Sr.">Sr.</option>
+                       <option value="II">II</option>
+                       <option value="III">III</option>
+                       <option value="IV">IV</option>
+                       <option value="V">V</option>
+                       </select>
+                      </label>
                     <label className="field">
                       <span>Preferred name <small>Optional</small></span>
                       <input value={preferredName} onChange={(event) => setPreferredName(event.target.value)} />
