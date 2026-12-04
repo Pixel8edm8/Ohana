@@ -1,33 +1,39 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ReactFlow,
   Background,
-  Controls,
-  MiniMap,
-  Handle,
-  Position,
   ConnectionMode,
-  useNodesState,
+  Controls,
+  Handle,
+  MiniMap,
+  Position,
+  ReactFlow,
   useEdgesState,
-  MarkerType,
-  type Node,
-  type Edge,
-  type NodeProps,
+  useNodesState,
   type Connection,
-  
-} from '@xyflow/react'
-import ELK from 'elkjs/lib/elk.bundled.js'
-import '@xyflow/react/dist/style.css'
-import type { Member, Relationship, RelationKind } from '../types/family'
-import { PersonSuggestionFeature } from '../personSuggestionUI'
-import type { Person } from '../personSuggestionUI/types/suggestionTypes'
-import '../personSuggestionUI/styles/suggestions.css'
-type FamilyNodeData = {
-  member: Member
-}
+  type Edge,
+  type EdgeTypes,
+  type Node,
+  type NodeProps,
+  type NodeTypes,
+} from '@xyflow/react';
+import '@xyflow/react/dist/style.css';
 
-type FamilyNode = Node<FamilyNodeData, 'familyMember'>
-function toSuggestionPerson(member: Member): Person {
+import { deleteRelationshipFromDatabase, fetchFamilyDatabaseData } from '../api';
+import { GenealogyEdge } from '../components/GenealogyEdge';
+import { GenealogyLegend } from '../components/GenealogyLegend';
+import type { Member, Relationship } from '../types/family';
+import {
+  layoutFamilyTree,
+  NODE_HEIGHT,
+  NODE_WIDTH,
+  type FamilyMemberNodeData,
+  type GenealogyEdgeData,
+} from '../utils/genealogyLayout';
+import { PersonSuggestionFeature } from '..';
+import type { Person as SuggestionPerson } from '../types/suggestionTypes';
+
+/** Converts a tree Member into the shape the suggestion dialog expects. */
+function toSuggestionPerson(member: Member): SuggestionPerson {
   return {
     id: member.id,
     firstName: member.firstName,
@@ -38,246 +44,236 @@ function toSuggestionPerson(member: Member): Person {
     deathDate: member.deathDate,
     isLiving: member.isLiving,
     notes: member.notes,
-  }
+  };
 }
 
-function FamilyMemberNode({ data }: NodeProps<FamilyNode>) {
-  const { member } = data
-  const displayName = `${member.preferredName || member.firstName} ${member.lastName}${member.suffix ? ` ${member.suffix}` : ''}`.trim()
-  const initials = `${member.firstName.charAt(0)}${member.lastName.charAt(0)}`.toUpperCase()
+/**
+ * Renders a person card within the hierarchical family tree.
+ * Top/bottom handles connect parents to children; left/right handles connect spouses and siblings.
+ */
+export const FamilyMemberNode: React.FC<NodeProps> = ({ data, selected }) => {
+  const { member, generation } = data as FamilyMemberNodeData;
+  const displayName = member.preferredName
+    ? `${member.firstName} "${member.preferredName}" ${member.lastName}`.trim()
+    : `${member.firstName} ${member.lastName}`.trim();
+
+  const lifespan =
+    member.birthDate || member.deathDate
+      ? `${member.birthDate ?? '?'} – ${member.isLiving ? 'Present' : (member.deathDate ?? '?')}`
+      : member.isLiving
+        ? 'Living'
+        : 'Deceased';
 
   return (
     <div
+      data-testid={`family-node-${member.id}`}
       style={{
-        width: 220,
-        padding: '12px 14px',
-        borderRadius: 12,
-        background: '#ffffff',
-        border: member.isLiving ? '1.5px solid #cbd5e1' : '1.5px dashed #94a3b8',
-        boxShadow: '0 4px 12px rgba(15, 23, 42, 0.06)',
-        fontFamily: 'system-ui, sans-serif',
+        width: `${NODE_WIDTH}px`,
+        minHeight: `${NODE_HEIGHT}px`,
+        padding: '10px 12px',
+        borderRadius: '8px',
+        backgroundColor: member.isLiving ? '#f8fafc' : '#f1f5f9',
+        border: selected
+          ? '2.5px solid #2563eb'
+          : member.isLiving
+            ? '2px solid #0f766e'
+            : '2px dashed #64748b',
+        boxShadow: '0 2px 6px rgba(15, 23, 42, 0.08)',
+        color: '#0f172a',
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'center',
+        gap: '3px',
       }}
     >
-      <Handle
-        id="top"
-        type="target"
-        position={Position.Top}
-        style={{ width: 10, height: 10, background: '#64748b' }}
-      />
+      <Handle type="target" position={Position.Top} id="top" />
+      <Handle type="target" position={Position.Left} id="left" />
+      <Handle type="source" position={Position.Right} id="right" />
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <div
-          style={{
-            width: 36,
-            height: 36,
-            borderRadius: '50%',
-            background: '#e0e7ff',
-            color: '#3730a3',
-            fontWeight: 700,
-            fontSize: 13,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-          }}
-        >
-          {initials}
-        </div>
-
-        <div style={{ overflow: 'hidden' }}>
-          <div
-            style={{
-              fontWeight: 600,
-              fontSize: 14,
-              color: '#0f172a',
-              whiteSpace: 'nowrap',
-              textOverflow: 'ellipsis',
-              overflow: 'hidden',
-            }}
-          >
-            {displayName}
-          </div>
-          <div style={{ fontSize: 11, color: '#64748b' }}>
-            {member.pronouns ? `${member.pronouns} · ` : ''}
-            {member.isLiving ? 'Living' : 'Deceased'}
-          </div>
-        </div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '6px' }}>
+        <strong style={{ fontSize: '13.5px', lineHeight: 1.2 }}>
+          {displayName} {!member.isLiving && <span aria-label="Deceased">†</span>}
+        </strong>
+        <span style={{ fontSize: '10.5px', color: '#64748b', flexShrink: 0 }}>
+          Gen {generation + 1}
+        </span>
       </div>
 
-      <Handle
-        id="bottom"
-        type="source"
-        position={Position.Bottom}
-        style={{ width: 10, height: 10, background: '#64748b' }}
-      />
+      {member.pronouns && (
+        <div style={{ fontSize: '11px', color: '#475569' }}>({member.pronouns})</div>
+      )}
+
+      <div style={{ fontSize: '11px', color: '#334155' }}>{lifespan}</div>
+
+      <Handle type="source" position={Position.Bottom} id="bottom" />
     </div>
-  )
-}
+  );
+};
 
-const nodeTypes = {
+const nodeTypes: NodeTypes = {
   familyMember: FamilyMemberNode,
+};
+
+const edgeTypes: EdgeTypes = {
+  genealogy: GenealogyEdge,
+};
+
+export interface FamilyTreeViewProps {
+  /** Optional pre-supplied members array; when omitted, `FamilyTreeView` fetches from the database */
+  members?: Member[];
+  /** Optional pre-supplied relationships array matching `Relationship[]` (`fromId`, `toId`, `kind`, `type`) */
+  relationships?: Relationship[];
+  /** Backend tree id. When given, the tree is always fetched from the database (props are ignored). */
+  treeId?: string;
+  /** Bump to force a refetch from the database (e.g. after the parent saved a change). */
+  refreshToken?: number;
+  /** Triggered when a user drags a connection handle between two member nodes */
+  onConnectMembers?: (connection: Connection) => void;
+  /** Triggered when a user clicks a member node */
+  onSelectMember?: (member: Member) => void;
 }
 
-const elk = new ELK()
-
-const elkOptions = {
-  'elk.algorithm': 'layered',
-  'elk.direction': 'DOWN',
-  'elk.spacing.nodeNode': '60',
-  'elk.layered.spacing.nodeNodeBetweenLayers': '90',
-  'elk.edgeRouting': 'ORTHOGONAL',
+interface EdgeContextMenu {
+  x: number;
+  y: number;
+  edgeId: string;
+  label: string;
 }
 
-async function computeElkLayout(nodes: FamilyNode[], edges: Edge[]) {
-  const graph = {
-    id: 'ohana-tree',
-    layoutOptions: elkOptions,
-    children: nodes.map((node) => ({
-      id: node.id,
-      width: 220,
-      height: 76,
-    })),
-    edges: edges.map((edge) => ({
-      id: edge.id,
-      sources: [edge.source],
-      targets: [edge.target],
-    })),
-  }
-
-  const layoutedGraph = await elk.layout(graph)
-
-  const layoutedNodes: FamilyNode[] = nodes.map((node) => {
-    const elkNode = layoutedGraph.children?.find((n) => n.id === node.id)
-    return {
-      ...node,
-      position: {
-        x: elkNode?.x ?? 0,
-        y: elkNode?.y ?? 0,
-      },
-    }
-  })
-
-  return { nodes: layoutedNodes, edges }
-}
-
-function buildGraphElements(members: Member[], relationships: Relationship[]) {
-  const initialNodes: FamilyNode[] = members.map((member) => ({
-    id: member.id,
-    type: 'familyMember',
-    position: { x: 0, y: 0 },
-    data: { member },
-  }))
-
-  const seenPairs = new Set<string>()
-  const initialEdges: Edge[] = []
-
-  const primaryDirections = new Set<RelationKind>([
-    'Parent',
-    'Grandparent',
-    'Guardian',
-    'Spouse / partner',
-    'Sibling',
-    'Cousin',
-  ])
-
-  for (const rel of relationships) {
-    if (!primaryDirections.has(rel.kind)) continue
-
-    const pairKey = [rel.fromId, rel.toId].sort().join('::')
-    if (seenPairs.has(pairKey)) continue
-    seenPairs.add(pairKey)
-
-    const isNonBiological = rel.type !== 'Biological'
-    const isPartner = rel.kind === 'Spouse / partner'
-
-    initialEdges.push({
-      id: rel.id,
-      source: rel.fromId,
-      target: rel.toId,
-      label: `${rel.kind} (${rel.type})`,
-      type: 'smoothstep',
-      animated: rel.type === 'Chosen family',
-      style: {
-        stroke: isPartner ? '#ec4899' : isNonBiological ? '#6366f1' : '#64748b',
-        strokeWidth: 2,
-        strokeDasharray: isNonBiological ? '6 4' : undefined,
-      },
-      labelStyle: { fontSize: 11, fill: '#475569', fontWeight: 500 },
-      markerEnd: isPartner
-        ? undefined
-        : { type: MarkerType.ArrowClosed, color: isNonBiological ? '#6366f1' : '#64748b' },
-    })
-  }
-
-  return { initialNodes, initialEdges }
-}
-
-export function FamilyTreeView({
-  members,
-  relationships,
+export const FamilyTreeView: React.FC<FamilyTreeViewProps> = ({
+  members: propMembers,
+  relationships: propRelationships,
   treeId,
+  refreshToken,
   onConnectMembers,
-}: {
-  members: Member[]
-  relationships: Relationship[]
-  onConnectMembers?: (sourceId: string, targetId: string) => void
-  treeId?: string
-}) {
-  const [nodes, setNodes, onNodesChange] = useNodesState<FamilyNode>([])
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
-  const [selectedPerson, setSelectedPerson] = useState<Person | null>(null)
+  onSelectMember,
+}) => {
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node<FamilyMemberNodeData>>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge<GenealogyEdgeData>>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [retryToken, setRetryToken] = useState<number>(0);
+  const [selectedPerson, setSelectedPerson] = useState<SuggestionPerson | null>(null);
+  const [treeLink, setTreeLink] = useState<string | null>(null);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const [contextMenu, setContextMenu] = useState<EdgeContextMenu | null>(null);
 
-  const [treeLink, setTreeLink] = useState('')
-  const [linkCopied, setLinkCopied] = useState(false)
-  const handleCreateLink = async () => {
-    if (!treeId) return
-
-    const link = `${window.location.origin}/tree/${encodeURIComponent(treeId)}`
-    setTreeLink(link)
-
-    try {
-      await navigator.clipboard.writeText(link)
-      setLinkCopied(true)
-    } catch {
-      setLinkCopied(false)
-    }
-  }
-
-  const { initialNodes, initialEdges } = useMemo(
-    () => buildGraphElements(members, relationships),
-    [members, relationships],
-  )
+  // Tracks which input snapshot has finished laying out so `loading` can be derived without
+  // calling `setState` synchronously inside `useEffect`.
+  const datasetVersion = useMemo(
+    () => ({ propMembers, propRelationships, retryToken, treeId, refreshToken }),
+    [propMembers, propRelationships, retryToken, treeId, refreshToken]
+  );
+  const [settledVersion, setSettledVersion] = useState<typeof datasetVersion | null>(null);
+  const loading = settledVersion !== datasetVersion;
 
   useEffect(() => {
-    let cancelled = false
+    let cancelled = false;
 
-    computeElkLayout(initialNodes, initialEdges).then(({ nodes: layoutedNodes, edges: layoutedEdges }) => {
-      if (!cancelled) {
-        setNodes(layoutedNodes)
-        setEdges(layoutedEdges)
+    const loadAndLayout = async () => {
+      try {
+        // A treeId means the database is the source of truth: always fetch it.
+        // Props are only a fallback for callers without a tree (tests, previews).
+        const dataset =
+          treeId !== undefined
+            ? await fetchFamilyDatabaseData(treeId)
+            : propMembers !== undefined && propRelationships !== undefined
+              ? { members: propMembers, relationships: propRelationships }
+              : await fetchFamilyDatabaseData();
+
+        const layout = await layoutFamilyTree(dataset.members, dataset.relationships);
+
+        if (!cancelled) {
+          setNodes(layout.nodes);
+          setEdges(layout.edges);
+          setError(null);
+          setSettledVersion(datasetVersion);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Unable to load family tree from database.');
+          setSettledVersion(datasetVersion);
+        }
       }
-    })
+    };
+
+    void loadAndLayout();
 
     return () => {
-      cancelled = true
+      cancelled = true;
+    };
+  }, [datasetVersion, propMembers, propRelationships, setEdges, setNodes, treeId]);
+
+  // Extract distinct relationship categories present in the active tree for the legend
+  const activeCategories = useMemo(() => {
+    const present = new Set<GenealogyEdgeData['category']>();
+    for (const edge of edges) {
+      if (edge.data?.category) {
+        present.add(edge.data.category);
+      }
     }
-  }, [initialNodes, initialEdges, setNodes, setEdges])
+    return Array.from(present);
+  }, [edges]);
 
-  const handleConnect = useCallback(
-    (connection: Connection) => {
-      if (!connection.source || !connection.target) return
-      if (connection.source === connection.target) return
-      onConnectMembers?.(connection.source, connection.target)
-    },
-    [onConnectMembers],
-  )
+  function handleConnect(connection: Connection) {
+    onConnectMembers?.(connection);
+  }
 
-  if (members.length === 0) {
+  function handleCreateLink() {
+    if (!treeId) return;
+    const link = `${window.location.origin}${import.meta.env.BASE_URL}tree/${treeId}`;
+    setTreeLink(link);
+    if (navigator.clipboard) {
+      void navigator.clipboard.writeText(link).then(
+        () => setLinkCopied(true),
+        () => setLinkCopied(false),
+      );
+    }
+  }
+
+  function handleEdgeContextMenu(event: React.MouseEvent, edge: Edge) {
+    event.preventDefault();
+    const data = edge.data as GenealogyEdgeData | undefined;
+    const relationship = data?.relationship;
+    const from = nodes.find((n) => n.data.member.id === relationship?.fromId)?.data.member;
+    const to = nodes.find((n) => n.data.member.id === relationship?.toId)?.data.member;
+    const label = relationship
+      ? `${relationship.kind}: ${from ? `${from.firstName} ${from.lastName}` : relationship.fromId} → ${to ? `${to.firstName} ${to.lastName}` : relationship.toId}`
+      : 'Relationship';
+    setContextMenu({ x: event.clientX, y: event.clientY, edgeId: edge.id, label });
+  }
+
+  async function handleDeleteRelationship() {
+    if (!contextMenu) return;
+    const edge = edges.find((e) => e.id === contextMenu.edgeId);
+    const relationshipId = (edge?.data as GenealogyEdgeData | undefined)?.relationship?.id;
+    setContextMenu(null);
+    if (!relationshipId) return;
+    try {
+      await deleteRelationshipFromDatabase(relationshipId, treeId);
+      // Reload from the database (also drops the reciprocal link server-side).
+      setRetryToken((count) => count + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete the relationship.');
+    }
+  }
+
+  if (loading) {
     return (
-      <div style={{ padding: 32, textAlign: 'center', color: '#64748b' }}>
-        Add family members to visualize your tree.
+      <div role="status" data-testid="family-tree-loading" style={{ padding: '24px' }}>
+        Loading family tree from database...
       </div>
-    )
+    );
+  }
+
+  if (error) {
+    return (
+      <div role="alert" data-testid="family-tree-error" style={{ padding: '24px', color: '#b91c1c' }}>
+        <p>{error}</p>
+        <button type="button" onClick={() => setRetryToken((count) => count + 1)}>
+          Retry
+        </button>
+      </div>
+    );
   }
 
   return (
@@ -287,6 +283,8 @@ export function FamilyTreeView({
           <button
             type="button"
             onClick={handleCreateLink}
+            disabled={!treeId}
+            title={treeId ? 'Copy a share link for this tree' : 'Save the tree first to share it'}
             style={{
               padding: '9px 18px',
               backgroundColor: '#ffffff',
@@ -295,7 +293,7 @@ export function FamilyTreeView({
               color: '#334155',
               fontSize: 14,
               fontWeight: 600,
-              cursor: 'pointer',
+              cursor: treeId ? 'pointer' : 'not-allowed',
             }}
           >
             {linkCopied ? 'Copied!' : 'Create Link'}
@@ -327,33 +325,83 @@ export function FamilyTreeView({
         )}
       </div>
 
-      <div style={{ width: '100%', height: 600, border: '1px solid #e2e8f0', borderRadius: 12, overflow: 'hidden' }}>
-         <ReactFlow
+      <div style={{ width: '100%', height: 600, border: '1px solid #e2e8f0', borderRadius: 12, overflow: 'hidden', position: 'relative' }}>
+        <ReactFlow
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onConnect={handleConnect}
+          onEdgeContextMenu={handleEdgeContextMenu}
+          onPaneClick={() => setContextMenu(null)}
           onNodeClick={(_, node) => {
-          setSelectedPerson(toSuggestionPerson(node.data.member))
+            setSelectedPerson(toSuggestionPerson(node.data.member));
+            onSelectMember?.(node.data.member);
           }}
           connectionMode={ConnectionMode.Loose}
           fitView
           fitViewOptions={{ padding: 0.2 }}
-          >
-        <Background gap={16} color="#e2e8f0" />
-        <Controls />
-        <MiniMap zoomable pannable />
+        >
+          <Background gap={16} color="#e2e8f0" />
+          <Controls />
+          <MiniMap zoomable pannable />
+          <GenealogyLegend activeCategories={activeCategories} />
         </ReactFlow>
+
+        {contextMenu && (
+          <div
+            role="menu"
+            data-testid="relation-context-menu"
+            style={{
+              position: 'fixed',
+              left: contextMenu.x,
+              top: contextMenu.y,
+              zIndex: 10,
+              backgroundColor: '#ffffff',
+              border: '1px solid #cbd5e1',
+              borderRadius: 8,
+              boxShadow: '0 4px 14px rgba(15, 23, 42, 0.15)',
+              padding: 6,
+              minWidth: 220,
+            }}
+          >
+            <div style={{ fontSize: 12, color: '#475569', padding: '4px 8px' }}>
+              {contextMenu.label}
+            </div>
+            <button
+              type="button"
+              data-testid="delete-relation-button"
+              onClick={() => void handleDeleteRelationship()}
+              style={{
+                display: 'block',
+                width: '100%',
+                textAlign: 'left',
+                background: 'none',
+                border: 'none',
+                padding: '8px',
+                fontSize: 13,
+                color: '#b91c1c',
+                cursor: 'pointer',
+                borderRadius: 6,
+              }}
+            >
+              Delete relationship
+            </button>
+          </div>
+        )}
+
         {selectedPerson && treeId && (
-        <PersonSuggestionFeature
-        person={selectedPerson}
-        treeId={treeId}
-        onClose={() => setSelectedPerson(null)}
-      />
-)}
+          <PersonSuggestionFeature
+            person={selectedPerson}
+            treeId={treeId}
+            onClose={() => setSelectedPerson(null)}
+          />
+        )}
       </div>
     </div>
-  )
-}
+  );
+};
+
+export default FamilyTreeView;

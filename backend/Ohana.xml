@@ -1,7 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
 <families xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="OhanaXSD.xsd">
   <tree id="1" adminUserId="placeholder-user">
-    <pendingChanges id="1" type="edit" authorId="placeholder-user" personId="1a5ecabc-2032-4ad1-99df-c185b17b12d6">
+    <pendingChange id="1" type="edit" authorId="placeholder-user" personId="1a5ecabc-2032-4ad1-99df-c185b17b12d6">
       <firstName>Daughter2</firstName>
-    </pendingChanges>
+    </pendingChange>
+  </tree>
+  <tree id="1796358687976" adminUserId="placeholder-user">
+    <person id="789ea4b3-94c2-4129-a346-e1090cc72a20">
+      <firstName>Tom</firstName>
+      <lastName>Cruise</lastName>
+      <isLiving>true</isLiving>
+    </person>
+    <person id="581d3db1-2c30-4773-a01e-bdfb6c983277">
+      <firstName>Ethan</firstName>
+      <lastName>Moody</lastName>
+      <isLiving>true</isLiving>
+    </person>
+    <person id="6042241a-edda-47e8-8624-23196cb5f126">
+      <firstName>Ethanael</firstName>
+      <lastName>Moody</lastName>
+      <isLiving>true</isLiving>
+    </person>
+    <relationship id="25561f2e-3ead-455b-886d-a74ece7e677f">
+      <fromId>789ea4b3-94c2-4129-a346-e1090cc72a20</fromId>
+      <toId>581d3db1-2c30-4773-a01e-bdfb6c983277</toId>
+      <kind>Parent</kind>
+      <type>Parent</type>
+    </relationship>
+    <relationship id="9d22fc7b-7864-44db-b13a-9b99da1d164c">
+      <fromId>581d3db1-2c30-4773-a01e-bdfb6c983277</fromId>
+      <toId>789ea4b3-94c2-4129-a346-e1090cc72a20</toId>
+      <kind>Child</kind>
+      <type>Child</type>
+    </relationship>
+    <relationship id="7ce98b8b-386e-47a4-b6ec-537e09ab10a1">
+      <fromId>6042241a-edda-47e8-8624-23196cb5f126</fromId>
+      <toId>789ea4b3-94c2-4129-a346-e1090cc72a20</toId>
+      <kind>Spouse</kind>
+      <type>Spouse</type>
+    </relationship>
+    <relationship id="26b27f28-da9f-4334-873d-1365c2130f34">
+      <fromId>789ea4b3-94c2-4129-a346-e1090cc72a20</fromId>
+      <toId>6042241a-edda-47e8-8624-23196cb5f126</toId>
+      <kind>Spouse</kind>
+      <type>Spouse</type>
+    </relationship>
   </tree>
 </families>
