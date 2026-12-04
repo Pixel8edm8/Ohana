@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { loadDatabase, type Person } from '../api';
 
 function formatFullName(person: Person): string {
-  return [person.firstName, person.middlename, person.lastName, person.suffix]
+  return [person.firstName, person.middleName, person.lastName, person.suffix]
     .filter(Boolean)
     .join(' ') || 'Unnamed Person';
 }

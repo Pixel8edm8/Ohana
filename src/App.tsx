@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, useNavigate } from "react-router-dom";
 import { GoogleOAuthProvider, GoogleLogin } from "@react-oauth/google";
+import { setIdToken, clearIdToken } from "./auth";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faArrowRight, faHouse, faPlus, faXmark } from "@fortawesome/free-solid-svg-icons";
 import InputUI from "./pages/InputUI"; // adjust path if needed
 import CollaboratorView from "./pages/CollaboratorView";
 import "./styles/style.css";
@@ -78,7 +81,7 @@ function AppRoutes() {
                   onClick={() => openLogin("create")}
                 >
                   <div className="card-top">
-                    <div className="card-icon create-icon">&#43;</div>
+                    <div className="card-icon create-icon"><FontAwesomeIcon icon={faPlus} /></div>
                   </div>
                   <div className="card-content">
                     <span className="card-label">BUILD YOUR OHANA</span>
@@ -86,7 +89,7 @@ function AppRoutes() {
                   </div>
                   <div className="card-footer">
                     <span>Begin here</span>
-                    <span>→</span>
+                    <span><FontAwesomeIcon icon={faArrowRight} /></span>
                   </div>
                 </button>
 
@@ -96,7 +99,7 @@ function AppRoutes() {
                   onClick={() => openLogin("open")}
                 >
                   <div className="card-top">
-                    <div className="card-icon open-icon">⌂</div>
+                    <div className="card-icon open-icon"><FontAwesomeIcon icon={faHouse} /></div>
                   </div>
                   <div className="card-content">
                     <span className="card-label">WELCOME BACK</span>
@@ -104,7 +107,7 @@ function AppRoutes() {
                   </div>
                   <div className="card-footer">
                     <span>Continue building your tree</span>
-                    <span>→</span>
+                    <span><FontAwesomeIcon icon={faArrowRight} /></span>
                   </div>
                 </button>
               </section>
@@ -133,7 +136,7 @@ function AppRoutes() {
                     onClick={closeLogin}
                     aria-label="Close login dialog"
                   >
-                    ×
+                    <FontAwesomeIcon icon={faXmark} />
                   </button>
                   <p className="modal-eyebrow">WELCOME TO OHANA</p>
                   <h2 id="modalTitle">
@@ -151,11 +154,17 @@ function AppRoutes() {
                       onSuccess={(credentialSuccess) => {
                         console.log("Credential Success!");
                         console.log(credentialSuccess.clientId);
+                        // Keep the ID token for this tab so the API can
+                        // verify who owns each tree (see src/auth.ts).
+                        if (credentialSuccess.credential) {
+                          setIdToken(credentialSuccess.credential);
+                        }
                         closeLogin();
                         navigate("/input");
                       }}
                       onError={() => {
                         console.error("OAuth Credential was not accepted.");
+                        clearIdToken();
                       }}
                     />
                   </div>

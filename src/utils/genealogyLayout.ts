@@ -5,36 +5,14 @@ import type {
   GenealogySymbolSpec,
   Member,
   Relationship,
-  RelationKind,
 } from '../types/family';
 
 export const NODE_WIDTH = 215;
 export const NODE_HEIGHT = 88;
 
-export const ALLOWED_RELATION_KINDS: readonly RelationKind[] = [
-  'Parent',
-  'Child',
-  'Ward',
-  'Guardian',
-  'Spouse',
-] as const;
-
-export function isAllowedRelationKind(value: unknown): value is RelationKind {
-  return (
-    typeof value === 'string' &&
-    ALLOWED_RELATION_KINDS.some((allowed) => allowed.toLowerCase() === value.trim().toLowerCase())
-  );
-}
-
-export function normalizeRelationKind(value: string): RelationKind | null {
-  const match = ALLOWED_RELATION_KINDS.find(
-    (allowed) => allowed.toLowerCase() === value.trim().toLowerCase()
-  );
-  return match ?? null;
-}
-
 /**
- * Genealogical link symbols for Parent/Child, Guardian/Ward, and Spouse only.
+ * Genealogical link symbols for Parent/Child and Spouse only. Ward and
+ * Guardian were erroneous roles — the schema has no place for them.
  */
 export const GENEALOGY_SYMBOLS: Record<GenealogyLinkCategory, GenealogySymbolSpec> = {
   'parent-child': {
@@ -42,13 +20,6 @@ export const GENEALOGY_SYMBOLS: Record<GenealogyLinkCategory, GenealogySymbolSpe
     label: 'Parent / Child',
     symbolNotation: '│',
     description: 'Solid vertical descent line between parent and child',
-  },
-  'guardian-ward': {
-    category: 'guardian-ward',
-    label: 'Guardian / Ward',
-    symbolNotation: '[G]',
-    description: 'Dashed vertical line with guardian badge [G] between guardian and ward',
-    strokeDasharray: '5 3',
   },
   spouse: {
     category: 'spouse',
@@ -71,58 +42,29 @@ export interface GenealogyEdgeData extends Record<string, unknown> {
 }
 
 /**
- * Maps a `Relationship` (`Parent`, `Child`, `Guardian`, `Ward`, or `Spouse`) to its link category.
+ * Builds the tree's lines straight from the ID links on the people — the
+ * only relationships the schema stores. A spouse link is two people pointing
+ * spouseID at each other (one horizontal peer edge); a parent link is a
+ * child pointing parent1ID/parent2ID at the parent (one vertical descent
+ * edge). Links to people who are not in the tree are ignored.
  */
-export function classifyRelationship(rel: Relationship): GenealogyLinkCategory | null {
-  const kind = normalizeRelationKind(rel.kind);
-  if (!kind) return null;
-
-  if (kind === 'Spouse') {
-    return 'spouse';
-  }
-  if (kind === 'Guardian' || kind === 'Ward') {
-    return 'guardian-ward';
-  }
-  return 'parent-child';
-}
-
-/**
- * Deduplicates reciprocal Ohana `Relationship` records (`Parent`/`Child`, `Guardian`/`Ward`, `Spouse`)
- * into canonical React Flow edges. Any non-allowed relation kind is ignored.
- */
-export function buildCanonicalGenealogyEdges(
-  members: Member[],
-  relationships: Relationship[]
-): Edge<GenealogyEdgeData>[] {
+export function buildCanonicalGenealogyEdges(members: Member[]): Edge<GenealogyEdgeData>[] {
   const validMemberIds = new Set(members.map((m) => m.id));
   const seenKeys = new Set<string>();
   const edges: Edge<GenealogyEdgeData>[] = [];
 
-  for (const rel of relationships) {
-    if (!validMemberIds.has(rel.fromId) || !validMemberIds.has(rel.toId) || rel.fromId === rel.toId) {
-      continue;
-    }
-
-    const normalizedKind = normalizeRelationKind(rel.kind);
-    const category = classifyRelationship(rel);
-    if (!normalizedKind || !category) {
-      continue;
-    }
-
+  const pushEdge = (
+    source: string,
+    target: string,
+    category: GenealogyLinkCategory,
+    relationship: Relationship,
+  ) => {
     const spec = GENEALOGY_SYMBOLS[category];
-
-    // Orient vertical links from senior role (`Parent` / `Guardian`) to dependent role (`Child` / `Ward`)
-    const isDependentToSenior = normalizedKind === 'Child' || normalizedKind === 'Ward';
-    const source = isDependentToSenior ? rel.toId : rel.fromId;
-    const target = isDependentToSenior ? rel.fromId : rel.toId;
-
     const dedupeKey = spec.isHorizontalPeer
       ? `peer:${[source, target].sort().join('--')}:${category}`
       : `desc:${source}->${target}:${category}`;
-
-    if (seenKeys.has(dedupeKey)) continue;
+    if (seenKeys.has(dedupeKey)) return;
     seenKeys.add(dedupeKey);
-
     edges.push({
       id: `edge-${dedupeKey}`,
       source,
@@ -130,20 +72,39 @@ export function buildCanonicalGenealogyEdges(
       type: 'genealogy',
       sourceHandle: spec.isHorizontalPeer ? 'right' : 'bottom',
       targetHandle: spec.isHorizontalPeer ? 'left' : 'top',
-      data: {
-        relationship: { ...rel, kind: normalizedKind },
-        category,
-        spec,
-      },
+      data: { relationship, category, spec },
     });
+  };
+
+  for (const member of members) {
+    if (member.spouseID !== undefined && validMemberIds.has(member.spouseID) && member.spouseID !== member.id) {
+      pushEdge(member.id, member.spouseID, 'spouse', {
+        id: `rel-${member.id}-${member.spouseID}-Spouse`,
+        fromId: member.id,
+        toId: member.spouseID,
+        kind: 'Spouse',
+        type: 'Spouse',
+      });
+    }
+    for (const parentId of [member.parent1ID, member.parent2ID]) {
+      if (parentId !== undefined && validMemberIds.has(parentId) && parentId !== member.id) {
+        pushEdge(parentId, member.id, 'parent-child', {
+          id: `rel-${parentId}-${member.id}-Parent`,
+          fromId: parentId,
+          toId: member.id,
+          kind: 'Parent',
+          type: 'Parent',
+        });
+      }
+    }
   }
 
   return edges;
 }
 
 /**
- * Assigns each member a zero-based generation tier (`0` = eldest) so children and wards
- * sit below their parents and guardians, while spouses align horizontally.
+ * Assigns each member a zero-based generation tier (`0` = eldest) so
+ * children sit below their parents, while spouses align horizontally.
  */
 export function computeGenerations(
   members: Member[],
@@ -188,15 +149,14 @@ const elk = new ELK();
 
 /**
  * Computes hierarchical family-tree coordinates using ELKjs layered top-down routing.
+ * Edges come from the person ID links; nodes are positioned by the layout and
+ * locked in place by the view (nodesDraggable={false} in FamilyTreeView).
  */
-export async function layoutFamilyTree(
-  members: Member[],
-  relationships: Relationship[]
-): Promise<{
+export async function layoutFamilyTree(members: Member[]): Promise<{
   nodes: Node<FamilyMemberNodeData>[];
   edges: Edge<GenealogyEdgeData>[];
 }> {
-  const edges = buildCanonicalGenealogyEdges(members, relationships);
+  const edges = buildCanonicalGenealogyEdges(members);
   const generations = computeGenerations(members, edges);
 
   const elkNodes: ElkNode[] = members.map((member) => ({
@@ -208,6 +168,9 @@ export async function layoutFamilyTree(
     },
   }));
 
+  // Only descent edges go to ELK: a spouse edge in a DOWN layout would be
+  // layered vertically, putting one partner above the other. Spouses are
+  // placed by the post-process below, from their shared generation.
   const elkEdges: ElkExtendedEdge[] = edges
     .filter((edge) => !edge.data?.spec.isHorizontalPeer)
     .map((edge) => ({
@@ -235,6 +198,33 @@ export async function layoutFamilyTree(
     posById.set(child.id, child);
   }
 
+  // ELK ignores the layer constraint for nodes with no descent edges (a
+  // spouse with no other links lands on the wrong row), so snap every
+  // node's row to its generation: a generation's row is the y ELK gave its
+  // descent-connected members, and a generation with none of those is
+  // spaced one layer pitch from the nearest anchored generation. Then sweep
+  // each row left to right so the snap never stacks two cards on top of
+  // each other (e.g. a spouse landing on their partner's x).
+  const layerPitch = NODE_HEIGHT + 100;
+  const connectedIds = new Set(elkEdges.flatMap((e) => [...e.sources, ...e.targets]));
+  const anchorY = new Map<number, number>();
+  for (const member of members) {
+    if (!connectedIds.has(member.id)) continue;
+    const gen = generations.get(member.id) ?? 0;
+    const y = posById.get(member.id)?.y ?? 0;
+    const current = anchorY.get(gen);
+    if (current === undefined || y < current) anchorY.set(gen, y);
+  }
+  const anchoredGens = [...anchorY.keys()].sort((a, b) => a - b);
+  const rowY = (gen: number): number => {
+    if (anchorY.has(gen)) return anchorY.get(gen)!;
+    const below = anchoredGens.filter((g) => g < gen).pop();
+    if (below !== undefined) return anchorY.get(below)! + (gen - below) * layerPitch;
+    const above = anchoredGens.find((g) => g > gen);
+    if (above !== undefined) return anchorY.get(above)! - (above - gen) * layerPitch;
+    return gen * layerPitch;
+  };
+
   const nodes: Node<FamilyMemberNodeData>[] = members.map((member) => {
     const coords = posById.get(member.id);
     return {
@@ -242,7 +232,7 @@ export async function layoutFamilyTree(
       type: 'familyMember',
       position: {
         x: coords?.x ?? 0,
-        y: coords?.y ?? 0,
+        y: rowY(generations.get(member.id) ?? 0),
       },
       data: {
         member,
@@ -250,6 +240,22 @@ export async function layoutFamilyTree(
       },
     };
   });
+
+  // De-overlap each row.
+  const byGeneration = new Map<number, Node<FamilyMemberNodeData>[]>();
+  for (const node of nodes) {
+    const gen = node.data.generation;
+    const list = byGeneration.get(gen) ?? [];
+    list.push(node);
+    byGeneration.set(gen, list);
+  }
+  for (const list of byGeneration.values()) {
+    list.sort((a, b) => a.position.x - b.position.x);
+    for (let i = 1; i < list.length; i++) {
+      const minX = list[i - 1].position.x + NODE_WIDTH + 52;
+      if (list[i].position.x < minX) list[i].position.x = minX;
+    }
+  }
 
   return { nodes, edges };
 }

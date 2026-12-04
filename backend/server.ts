@@ -1,36 +1,39 @@
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 import {
+  authorizeMutation,
+  isOwner,
+  PLACEHOLDER_ADMIN_ID,
+  resolveCaller,
+  type Caller,
+  type TokenVerifier,
+} from "./auth.js";
+import {
   addPerson,
-  addRelationship,
-  addSuggestion,
   addTree,
-  ALLOWED_RELATION_KINDS,
   approveChange,
   DEFAULT_TREE_ID,
+  deleteRelationship,
+  deriveRelationships,
   editPerson,
   getPendingChanges,
-  importOhanaXml,
-  normalizeRelationKind,
+  importTrees,
+  isPositiveInteger,
+  parseOhanaImport,
   readXML,
   rejectChange,
   removeFamily,
   removePerson,
-  removeRelationship,
-  reviewSuggestion,
+  setRelationship,
   submitChange,
+  writeXML,
   XML_PATH,
   type FamilyTree,
   type Person,
-  type Relationship,
-  type TreeSuggestion,
+  type RelationKind,
 } from "./xmlTools.js";
 
 const PORT = 3000;
-
-function getUser(req: Request): string {
-  return req.header("authorization")?.replace("Bearer ", "") || "placeholder-user";
-}
 
 type TreeParams = { treeId: string };
 type PersonParams = TreeParams & { id: string };
@@ -40,27 +43,104 @@ function getTreeId(req: Request<TreeParams>): string {
   return req.params.treeId;
 }
 
-function treePayload(tree: FamilyTree) {
+// Relationships are DERIVED from the person ID links (spouseID, parent1ID,
+// parent2ID) — they are never stored. The payload also carries the tree's
+// owner hash and whether the caller owns this tree, so the frontend can
+// decide what the signed-in user may do.
+function treePayload(tree: FamilyTree, caller?: Caller) {
   return {
     members: tree.people,
-    relationships: tree.relationships,
-    suggestions: tree.suggestions,
+    relationships: deriveRelationships(tree),
+    adminUserId: tree.adminUserId,
+    isOwner: caller ? isOwner(tree, caller) : false,
   };
 }
 
-export function createApp(filePath = XML_PATH): Express {
+const RELATION_KINDS: RelationKind[] = ['Parent', 'Child', 'Spouse'];
+
+const PLACEHOLDER_CALLER: Caller = { adminId: PLACEHOLDER_ADMIN_ID, authenticated: false };
+
+export function createApp(
+  filePath = XML_PATH,
+  options?: { verifyIdToken?: TokenVerifier },
+): Express {
   const app = express();
   app.use(cors());
   app.use(express.json());
   app.use(express.text({ type: "application/xml" }));
 
+  if (!process.env.GOOGLE_CLIENT_ID && !options?.verifyIdToken) {
+    console.warn(
+      '[ohana-auth] GOOGLE_CLIENT_ID is not set: ID tokens cannot be verified, so every caller is treated as placeholder-user and ownership is not enforced. Set GOOGLE_CLIENT_ID (same value as VITE_GOOGLE_CLIENT_ID) to enforce ownership.',
+    );
+  }
+
+  // Reads are public (anyone with the link may view and suggest); a bad
+  // token never blocks a read, it just reads as the placeholder.
+  async function callerForRead(req: Request): Promise<Caller> {
+    try {
+      return await resolveCaller(req, options?.verifyIdToken);
+    } catch {
+      return PLACEHOLDER_CALLER;
+    }
+  }
+
+  function treeIdFromRequest(req: Request): string {
+    return (
+      (req.params as { treeId?: string }).treeId ??
+      (typeof req.body?.treeId === 'string' ? req.body.treeId : undefined) ??
+      (typeof req.query.treeId === 'string' ? req.query.treeId : undefined) ??
+      DEFAULT_TREE_ID
+    );
+  }
+
+  // Guards every mutation: only the tree's owner may change it. An
+  // unclaimed tree (adminUserId 'placeholder-user') is claimed by the first
+  // signed-in caller who acts on it; a caller who never signed in may
+  // mutate an unclaimed tree (dev mode) but never a claimed one. A mutation
+  // on a tree that does not exist yet creates it, owned by the caller when
+  // they are signed in.
+  async function requireTreeOwner(req: Request, res: Response, next: NextFunction) {
+    try {
+      const caller = await resolveCaller(req, options?.verifyIdToken);
+      const treeId = treeIdFromRequest(req);
+      const data = await readXML(filePath);
+      let tree = data.families.tree.find((t) => t.id === treeId);
+      if (!tree) {
+        tree = {
+          id: treeId,
+          adminUserId: caller.authenticated ? caller.adminId : PLACEHOLDER_ADMIN_ID,
+          people: [],
+        };
+        data.families.tree.push(tree);
+        await writeXML(data, filePath);
+      } else {
+        const decision = authorizeMutation(tree, caller);
+        if (decision.allowed === false) {
+          res.status(403).json({ error: decision.reason });
+          return;
+        }
+        if (decision.claimed) {
+          await writeXML(data, filePath);
+        }
+      }
+      res.locals.caller = caller;
+      res.locals.tree = tree;
+      next();
+    } catch (err) {
+      next(err);
+    }
+  }
+
   // --------------------------------------------------------------------------
-  // Trees (dev / PR #44 API, preserved)
+  // Trees
   // --------------------------------------------------------------------------
 
   app.post("/api/trees", async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const tree = await addTree(getUser(req), filePath);
+      // The creator owns the tree from the first moment.
+      const caller = await resolveCaller(req, options?.verifyIdToken);
+      const tree = await addTree(caller.adminId, filePath);
       res.status(201).json(tree);
     } catch (err) {
       next(err);
@@ -78,14 +158,14 @@ export function createApp(filePath = XML_PATH): Express {
           res.status(404).json({ error: "Family tree not found" });
           return;
         }
-        res.json(treePayload(tree));
+        res.json(treePayload(tree, await callerForRead(req)));
       } catch (err) {
         next(err);
       }
     }
   );
 
-  app.get("/api/family", async (_req: Request, res: Response, next: NextFunction) => {
+  app.get("/api/family", async (req: Request, res: Response, next: NextFunction) => {
     try {
       const xmlData = await readXML(filePath);
       const tree =
@@ -95,7 +175,7 @@ export function createApp(filePath = XML_PATH): Express {
         res.status(404).json({ error: "Family tree not found" });
         return;
       }
-      res.json(treePayload(tree));
+      res.json(treePayload(tree, await callerForRead(req)));
     } catch (err) {
       next(err);
     }
@@ -120,11 +200,11 @@ export function createApp(filePath = XML_PATH): Express {
 
   app.post(
     "/api/trees/:treeId/people",
+    requireTreeOwner,
     async (req: Request<TreeParams>, res: Response, next: NextFunction) => {
       try {
-        const tree = await addPerson(req.body as Person, getTreeId(req), filePath);
-        const person = tree.people.find((p) => p.id === (req.body as Person).id);
-        res.status(201).json(person ?? tree.people);
+        const { person } = await addPerson(req.body as Partial<Person>, getTreeId(req), filePath);
+        res.status(201).json(person);
       } catch (err) {
         next(err);
       }
@@ -133,6 +213,7 @@ export function createApp(filePath = XML_PATH): Express {
 
   app.patch(
     "/api/trees/:treeId/people/:id",
+    requireTreeOwner,
     async (req: Request<PersonParams>, res: Response, next: NextFunction) => {
       try {
         const tree = await editPerson(req.params.id, req.body as Partial<Person>, getTreeId(req), filePath);
@@ -149,6 +230,7 @@ export function createApp(filePath = XML_PATH): Express {
 
   app.delete(
     "/api/trees/:treeId/people/:id",
+    requireTreeOwner,
     async (req: Request<PersonParams>, res: Response, next: NextFunction) => {
       try {
         const { removed } = await removePerson(req.params.id, getTreeId(req), filePath);
@@ -163,7 +245,10 @@ export function createApp(filePath = XML_PATH): Express {
     }
   );
 
-  // Full-document XML import used by the frontend's sendToBackend().
+  // Full-document XML import used by the frontend's sendToBackend(). The
+  // document is validated against Ohana.xsd before anything is written;
+  // an invalid document is rejected with 400. A tree that already exists
+  // and is owned by someone else cannot be overwritten by this import.
   app.post("/api/trees/import", async (req: Request, res: Response, next: NextFunction) => {
     try {
       const xmlText = typeof req.body === 'string' ? req.body : '';
@@ -171,15 +256,40 @@ export function createApp(filePath = XML_PATH): Express {
         res.status(400).json({ error: "Empty XML payload." });
         return;
       }
-      const imported = await importOhanaXml(xmlText, filePath);
-      res.status(200).json(treePayload(imported[0]));
+      const caller = await resolveCaller(req, options?.verifyIdToken);
+      const incoming = parseOhanaImport(xmlText);
+      const current = await readXML(filePath);
+      for (const tree of incoming) {
+        const existing = current.families.tree.find((t) => t.id === tree.id);
+        if (existing && existing.adminUserId !== PLACEHOLDER_ADMIN_ID && !isOwner(existing, caller)) {
+          res.status(403).json({ error: `Tree ${tree.id} is owned by someone else and cannot be overwritten by this import.` });
+          return;
+        }
+        // An unclaimed imported tree is claimed by the signed-in importer.
+        if (tree.adminUserId === PLACEHOLDER_ADMIN_ID && caller.authenticated) {
+          tree.adminUserId = caller.adminId;
+        }
+      }
+      const imported = await importTrees(incoming, filePath);
+      res.status(200).json(treePayload(imported[0], caller));
     } catch (err) {
+      if (err instanceof Error && err.message.startsWith('Refusing to write invalid Ohana XML')) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      if (err instanceof Error && err.message.startsWith('Import payload')) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
       next(err);
     }
   });
 
   // --------------------------------------------------------------------------
-  // Collaborator change proposals (PendingChange flow, dev / PR #44 API)
+  // Collaborator change proposals (PendingChange flow). Stored as
+  // <pendingChanges><change .../> per Ohana.xsd; a change is addressed by
+  // its index in that list. Anyone with the link may suggest; only the
+  // owner may approve or deny.
   // --------------------------------------------------------------------------
 
   app.get(
@@ -202,11 +312,10 @@ export function createApp(filePath = XML_PATH): Express {
     "/api/trees/:treeId/changes",
     async (req: Request<TreeParams>, res: Response, next: NextFunction) => {
       try {
-        const { type, personId, data, reason } = req.body as {
+        const { type, personId, data } = req.body as {
           type?: unknown;
           personId?: string | number;
           data?: Record<string, unknown>;
-          reason?: string;
         };
 
         if (type !== "add" && type !== "edit" && type !== "delete") {
@@ -217,14 +326,16 @@ export function createApp(filePath = XML_PATH): Express {
           res.status(400).json({ error: "An existing person is required for this change type" });
           return;
         }
+        if (personId !== undefined && !isPositiveInteger(String(personId))) {
+          res.status(400).json({ error: "personId must be a positive integer." });
+          return;
+        }
 
         const change = await submitChange(
           {
             type: type as "add" | "edit" | "delete",
             personId,
             data,
-            reason,
-            authorId: getUser(req),
           },
           getTreeId(req),
           filePath
@@ -243,6 +354,7 @@ export function createApp(filePath = XML_PATH): Express {
 
   app.post(
     "/api/trees/:treeId/changes/:changeId/approve",
+    requireTreeOwner,
     async (req: Request<ChangeParams>, res: Response, next: NextFunction) => {
       try {
         const result = await approveChange(req.params.changeId, getTreeId(req), filePath);
@@ -259,6 +371,7 @@ export function createApp(filePath = XML_PATH): Express {
 
   app.post(
     "/api/trees/:treeId/changes/:changeId/reject",
+    requireTreeOwner,
     async (req: Request<ChangeParams>, res: Response, next: NextFunction) => {
       try {
         if (!(await rejectChange(req.params.changeId, getTreeId(req), filePath))) {
@@ -271,6 +384,72 @@ export function createApp(filePath = XML_PATH): Express {
       }
     }
   );
+
+  // --------------------------------------------------------------------------
+  // Relationships — links are ID fields on the people, not records. Setting
+  // one writes spouseID / parent1ID / parent2ID; deleting one clears them.
+  // Only Parent, Child, and Spouse exist; anything else is a 400.
+  // --------------------------------------------------------------------------
+
+  app.post('/api/relationships', requireTreeOwner, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { fromId, toId, kind } = req.body as {
+        fromId?: unknown;
+        toId?: unknown;
+        kind?: unknown;
+      };
+      if (
+        typeof fromId !== 'string' ||
+        typeof toId !== 'string' ||
+        typeof kind !== 'string' ||
+        !(RELATION_KINDS as string[]).includes(kind)
+      ) {
+        res.status(400).json({
+          error: `Relationship requires fromId, toId, and kind in [${RELATION_KINDS.join(', ')}].`,
+        });
+        return;
+      }
+
+      const treeId = typeof req.body?.treeId === 'string' ? req.body.treeId : DEFAULT_TREE_ID;
+      const tree = res.locals.tree as FamilyTree;
+      if (!tree.people.some((p) => p.id === fromId) || !tree.people.some((p) => p.id === toId)) {
+        res.status(404).json({ error: "Both people must exist in the tree." });
+        return;
+      }
+
+      const updated = await setRelationship(fromId, toId, kind as RelationKind, treeId, filePath);
+      if (!updated) {
+        res.status(400).json({ error: 'Could not add relationship: both parent slots may already be filled.' });
+        return;
+      }
+      res.status(201).json(treePayload(updated, res.locals.caller as Caller));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/relationships', requireTreeOwner, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const fromId = typeof req.query.fromId === 'string' ? req.query.fromId : '';
+      const toId = typeof req.query.toId === 'string' ? req.query.toId : '';
+      const kind = typeof req.query.kind === 'string' ? req.query.kind : '';
+      if (!fromId || !toId || !(RELATION_KINDS as string[]).includes(kind)) {
+        res.status(400).json({
+          error: `Delete requires fromId, toId, and kind in [${RELATION_KINDS.join(', ')}].`,
+        });
+        return;
+      }
+      const treeId = typeof req.query.treeId === 'string' ? req.query.treeId : DEFAULT_TREE_ID;
+      const { tree, deleted } = await deleteRelationship(fromId, toId, kind as RelationKind, treeId, filePath);
+      if (!deleted) {
+        res.status(404).json({ error: 'Relationship not found in Ohana.xml.' });
+        return;
+      }
+      res.status(200).json(treePayload(tree, res.locals.caller as Caller));
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // --------------------------------------------------------------------------
   // Legacy people routes (branch API, treeId via body/query, default tree)
@@ -287,17 +466,17 @@ export function createApp(filePath = XML_PATH): Express {
     }
   });
 
-  app.post('/api/people', async (req: Request, res: Response, next: NextFunction) => {
+  app.post('/api/people', requireTreeOwner, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const treeId = typeof req.body?.treeId === 'string' ? req.body.treeId : DEFAULT_TREE_ID;
-      const tree = await addPerson(req.body as Person, treeId, filePath);
+      const { tree } = await addPerson(req.body as Partial<Person>, treeId, filePath);
       res.status(201).json(tree.people);
     } catch (err) {
       next(err);
     }
   });
 
-  app.put('/api/people/:id', async (req: Request<{ id: string }>, res: Response, next: NextFunction) => {
+  app.put('/api/people/:id', requireTreeOwner, async (req: Request<{ id: string }>, res: Response, next: NextFunction) => {
     try {
       const treeId = typeof req.body?.treeId === 'string' ? req.body.treeId : DEFAULT_TREE_ID;
       const updated = await editPerson(req.params.id, req.body as Partial<Person>, treeId, filePath);
@@ -311,7 +490,7 @@ export function createApp(filePath = XML_PATH): Express {
     }
   });
 
-  app.delete('/api/people/:id', async (req: Request<{ id: string }>, res: Response, next: NextFunction) => {
+  app.delete('/api/people/:id', requireTreeOwner, async (req: Request<{ id: string }>, res: Response, next: NextFunction) => {
     try {
       const treeId = typeof req.query.treeId === 'string' ? req.query.treeId : DEFAULT_TREE_ID;
       const { tree, removed } = await removePerson(req.params.id, treeId, filePath);
@@ -319,7 +498,7 @@ export function createApp(filePath = XML_PATH): Express {
         res.status(404).json({ error: `Person '${req.params.id}' not found.` });
         return;
       }
-      res.status(200).json({ members: tree.people, relationships: tree.relationships });
+      res.status(200).json(treePayload(tree, res.locals.caller as Caller));
     } catch (err) {
       next(err);
     }
@@ -327,6 +506,22 @@ export function createApp(filePath = XML_PATH): Express {
 
   app.delete('/api/tree/:id', async (req: Request<{ id: string }>, res: Response, next: NextFunction) => {
     try {
+      // The tree id is the route param here, so ownership is checked inline.
+      const caller = await resolveCaller(req, options?.verifyIdToken);
+      const data = await readXML(filePath);
+      const tree = data.families.tree.find((t) => t.id === req.params.id);
+      if (!tree) {
+        res.status(404).json({ error: `Tree '${req.params.id}' not found.` });
+        return;
+      }
+      const decision = authorizeMutation(tree, caller);
+      if (decision.allowed === false) {
+        res.status(403).json({ error: decision.reason });
+        return;
+      }
+      if (decision.claimed) {
+        await writeXML(data, filePath);
+      }
       const removed = await removeFamily(req.params.id, filePath);
       if (!removed) {
         res.status(404).json({ error: `Tree '${req.params.id}' not found.` });
@@ -338,133 +533,14 @@ export function createApp(filePath = XML_PATH): Express {
     }
   });
 
-  // ==========================================================================
-  // Minimal Additions: Relationship Deletion & Collaborator Suggestions
-  // ==========================================================================
-
-  app.post('/api/relationships', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const rel = req.body as Relationship;
-      const kind = normalizeRelationKind(rel?.kind);
-      if (!rel?.fromId || !rel?.toId || !kind) {
-        res.status(400).json({
-          error: `Relationship requires fromId, toId, and kind in [${ALLOWED_RELATION_KINDS.join(', ')}].`,
-        });
-        return;
-      }
-
-      const treeId = typeof req.body?.treeId === 'string' ? req.body.treeId : DEFAULT_TREE_ID;
-      const tree = await addRelationship(
-        {
-          id: rel.id || `rel-${Date.now()}`,
-          fromId: rel.fromId,
-          toId: rel.toId,
-          kind,
-          type: kind,
-          notes: rel.notes,
-        },
-        treeId,
-        filePath
-      );
-
-      if (!tree) {
-        res.status(400).json({ error: 'Could not add relationship.' });
-        return;
-      }
-      res.status(201).json(treePayload(tree));
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.delete('/api/relationships/:id', async (req: Request<{ id: string }>, res: Response, next: NextFunction) => {
-    try {
-      const treeId = typeof req.query.treeId === 'string' ? req.query.treeId : DEFAULT_TREE_ID;
-      const { tree, deletedCount } = await removeRelationship(
-        { id: req.params.id },
-        treeId,
-        filePath
-      );
-
-      if (deletedCount === 0) {
-        res.status(404).json({ error: `Relationship '${req.params.id}' not found in Ohana.xml.` });
-        return;
-      }
-
-      res.status(200).json(treePayload(tree));
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/suggestions', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const treeId = typeof req.query.treeId === 'string' ? req.query.treeId : DEFAULT_TREE_ID;
-      const xmlData = await readXML(filePath);
-      const tree =
-        xmlData.families.tree.find((t) => t.id === treeId) ?? xmlData.families.tree[0];
-      res.status(200).json(tree?.suggestions ?? []);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.post('/api/suggestions', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const incoming = req.body as Partial<TreeSuggestion> & { treeId?: string };
-      if (incoming.action === 'add-relationship') {
-        const kind = normalizeRelationKind(incoming.relationship?.kind);
-        if (!kind) {
-          res.status(400).json({
-            error: `Suggested relationship kind must be one of: ${ALLOWED_RELATION_KINDS.join(', ')}.`,
-          });
-          return;
-        }
-        incoming.relationship = { ...incoming.relationship, kind, type: kind };
-      }
-
-      const suggestion: TreeSuggestion = {
-        id: incoming.id || `sug-${Date.now()}`,
-        action: incoming.action ?? 'add-member',
-        status: 'pending',
-        submittedBy: incoming.submittedBy?.trim() || 'Collaborator',
-        createdAt: incoming.createdAt || new Date().toISOString(),
-        notes: incoming.notes,
-        member: incoming.member,
-        relationship: incoming.relationship,
-      };
-
-      const tree = await addSuggestion(suggestion, incoming.treeId ?? DEFAULT_TREE_ID, filePath);
-      res.status(201).json(treePayload(tree));
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.patch('/api/suggestions/:id', async (req: Request<{ id: string }>, res: Response, next: NextFunction) => {
-    try {
-      const status = req.body?.status;
-      if (status !== 'approved' && status !== 'rejected') {
-        res.status(400).json({ error: "Status must be 'approved' or 'rejected'." });
-        return;
-      }
-
-      const treeId = typeof req.body?.treeId === 'string' ? req.body.treeId : DEFAULT_TREE_ID;
-      const tree = await reviewSuggestion(req.params.id, status, treeId, filePath);
-      if (!tree) {
-        res.status(404).json({ error: `Suggestion '${req.params.id}' not found.` });
-        return;
-      }
-
-      res.status(200).json(treePayload(tree));
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Preserved centralized error middleware
+  // Preserved centralized error middleware. An invalid/expired token is a
+  // 401 (sign in again); everything else stays a 500.
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     const message = err instanceof Error ? err.message : 'Internal server error';
+    if ((err as NodeJS.ErrnoException).code === 'UNAUTHORIZED') {
+      res.status(401).json({ error: message });
+      return;
+    }
     res.status(500).json({ error: message });
   });
 

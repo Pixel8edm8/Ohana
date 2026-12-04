@@ -36,7 +36,6 @@ const config: Config = {
     // Type-only files: interfaces/types only, they compile to zero
     // runtime statements, so there is nothing to cover.
     '!types/*.ts',
-    '!personSuggestionUI/types/*.ts',
   ],
 };
 

@@ -1,22 +1,39 @@
-import type { Member, Relationship, TreeSuggestion } from './types/family';
+import type { Member, PendingChange, Relationship } from './types/family';
+import { authHeaders } from './auth';
 
-const API_BASE_URL = 'http://localhost:3000';
+// The API host comes from the container at runtime (window.__ENV__, filled
+// in by inject-vars.sh), then from the Vite build env, then localhost for
+// local dev. This is shared with the suggestion service — there is one
+// place the host lives, not two.
+const runtimeApiUrl = window.__ENV__?.VITE_API_URL;
+export const API_BASE_URL =
+  runtimeApiUrl && runtimeApiUrl !== '__VITE_API_URL__'
+    ? runtimeApiUrl
+    : import.meta.env?.VITE_API_URL || 'http://localhost:3000';
 
 export interface FamilyDatabasePayload {
   members: Member[];
+  // Derived from the person ID links on every read — never stored.
   relationships: Relationship[];
-  suggestions: TreeSuggestion[];
+  /** Hash of the tree owner's Google id; 'placeholder-user' while unclaimed. */
+  adminUserId?: string;
+  /** True when the signed-in caller owns this tree. */
+  isOwner?: boolean;
 }
 
 export interface Person {
 	id: number;
 	firstName: string | undefined;
-	middlename: string | undefined;
+	middleName: string | undefined;
 	lastName: string | undefined;
 	suffix: string | undefined;
 	birthDate: string | undefined;
 	deathDate: string | undefined;
+	spouseID: number | undefined;
+	parent1ID: number | undefined;
+	parent2ID: number | undefined;
 	bio: string | undefined;
+	pronouns: string | undefined;
 }
 
 interface ApiPerson {
@@ -24,12 +41,15 @@ interface ApiPerson {
   id?: string;
   firstName?: string;
   middleName?: string;
-  middlename?: string;
   lastName?: string;
   suffix?: string;
   birthDate?: string;
   deathDate?: string;
+  spouseID?: string;
+  parent1ID?: string;
+  parent2ID?: string;
   bio?: string;
+  pronouns?: string;
 }
 
 export interface Tree {
@@ -44,12 +64,19 @@ export interface PersonInput {
   birthDate?: string;
   deathDate?: string;
   bio?: string;
+  pronouns?: string;
 }
 
 export interface SuggestionInput {
   type: "add" | "edit" | "delete"
   personId?: string | number
   data?: Record<string, unknown>
+}
+
+export interface RelationshipInput {
+  fromId: string;
+  toId: string;
+  kind: 'Parent' | 'Child' | 'Spouse';
 }
 
 function asArray<T>(value: T | T[] | undefined | null): T[] {
@@ -63,12 +90,14 @@ function normalizeDatabasePayload(json: unknown): FamilyDatabasePayload {
     members?: unknown;
     people?: unknown;
     relationships?: unknown;
-    suggestions?: unknown;
+    adminUserId?: unknown;
+    isOwner?: unknown;
   };
   return {
     members: asArray(data.members ?? data.people) as Member[],
     relationships: asArray(data.relationships) as Relationship[],
-    suggestions: asArray(data.suggestions) as TreeSuggestion[],
+    adminUserId: typeof data.adminUserId === 'string' ? data.adminUserId : undefined,
+    isOwner: data.isOwner === true,
   };
 }
 
@@ -82,19 +111,21 @@ export async function fetchFamilyDatabaseData(treeId?: string): Promise<FamilyDa
   const url = treeId
     ? `${API_BASE_URL}/api/trees/${encodeURIComponent(treeId)}`
     : `${API_BASE_URL}/api/family`;
-  const response = await fetch(url);
+  const response = await fetch(url, { headers: authHeaders() });
   if (!response.ok) {
     throw new Error(`Failed to load family tree (${response.status} ${response.statusText})`);
   }
   return normalizeDatabasePayload(await response.json());
 }
 
-export async function addPersonToTree(treeId: string, person: Member): Promise<Member> {
+// The backend assigns the person's id (next positive integer) — the client
+// never invents one.
+export async function addPersonToTree(treeId: string, person: Partial<Member>): Promise<Member> {
   const response = await fetch(
     `${API_BASE_URL}/api/trees/${encodeURIComponent(treeId)}/people`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify(person),
     },
   );
@@ -105,13 +136,16 @@ export async function addPersonToTree(treeId: string, person: Member): Promise<M
   return (await response.json()) as Member;
 }
 
+// A relationship is a link written onto the people: Parent sets the child's
+// parent1ID/parent2ID, Child the same from the other side, Spouse sets both
+// spouseIDs. There is no relationship record to store.
 export async function addRelationshipToTree(
   treeId: string,
-  relationship: Relationship,
+  relationship: RelationshipInput,
 ): Promise<FamilyDatabasePayload> {
   const response = await fetch(`${API_BASE_URL}/api/relationships`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ ...relationship, treeId }),
   });
   if (!response.ok) {
@@ -122,13 +156,18 @@ export async function addRelationshipToTree(
 }
 
 export async function deleteRelationshipFromDatabase(
-  relationshipId: string,
+  relationship: RelationshipInput,
   treeId?: string,
 ): Promise<FamilyDatabasePayload> {
-  const query = treeId ? `?treeId=${encodeURIComponent(treeId)}` : '';
+  const params = new URLSearchParams({
+    fromId: relationship.fromId,
+    toId: relationship.toId,
+    kind: relationship.kind,
+    ...(treeId ? { treeId } : {}),
+  });
   const response = await fetch(
-    `${API_BASE_URL}/api/relationships/${encodeURIComponent(relationshipId)}${query}`,
-    { method: 'DELETE' },
+    `${API_BASE_URL}/api/relationships?${params.toString()}`,
+    { method: 'DELETE', headers: authHeaders() },
   );
   if (!response.ok) {
     const detail = await response.text().catch(() => '');
@@ -143,12 +182,35 @@ export async function deletePersonFromTree(
 ): Promise<void> {
   const response = await fetch(
     `${API_BASE_URL}/api/trees/${encodeURIComponent(treeId)}/people/${encodeURIComponent(personId)}`,
-    { method: 'DELETE' },
+    { method: 'DELETE', headers: authHeaders() },
   );
   if (!response.ok) {
     const detail = await response.text().catch(() => '');
     throw new Error(detail || `Failed to remove family member (${response.status})`);
   }
+}
+
+// Edit a person who already exists (PATCH /api/trees/:treeId/people/:id).
+// An empty string clears a field — e.g. deathDate when someone is living
+// again. Links are untouched; relationships are edited via the connect form.
+export async function updatePersonInTree(
+  treeId: string,
+  personId: string,
+  person: Partial<Member>,
+): Promise<Member> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/trees/${encodeURIComponent(treeId)}/people/${encodeURIComponent(personId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: JSON.stringify(person),
+    },
+  );
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    throw new Error(detail || `Failed to update family member (${response.status})`);
+  }
+  return (await response.json()) as Member;
 }
 
 export async function submitSuggestion(
@@ -161,6 +223,7 @@ export async function submitSuggestion(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        ...authHeaders(),
       },
       body: JSON.stringify(suggestion),
     },
@@ -180,21 +243,55 @@ export async function submitSuggestion(
   }
 }
 
+export async function fetchPendingChanges(treeId: string | number): Promise<PendingChange[]> {
+  const response = await fetch(`${API_BASE_URL}/api/trees/${encodeURIComponent(String(treeId))}/changes`, { headers: authHeaders() });
+  if (!response.ok) {
+    throw new Error(`Failed to load suggestions (${response.status} ${response.statusText})`);
+  }
+  return (await response.json()) as PendingChange[];
+}
+
+export async function approveChange(treeId: string | number, changeId: string): Promise<void> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/trees/${encodeURIComponent(String(treeId))}/changes/${encodeURIComponent(changeId)}/approve`,
+    { method: 'POST', headers: authHeaders() },
+  );
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    throw new Error(detail || `Failed to approve suggestion (${response.status})`);
+  }
+}
+
+export async function rejectChange(treeId: string | number, changeId: string): Promise<void> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/trees/${encodeURIComponent(String(treeId))}/changes/${encodeURIComponent(changeId)}/reject`,
+    { method: 'POST', headers: authHeaders() },
+  );
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    throw new Error(detail || `Failed to deny suggestion (${response.status})`);
+  }
+}
+
 export async function loadDatabase(treeId: string | number): Promise<Person[]> {
   try {
-      const response = await fetch(`${API_BASE_URL}/api/trees/${treeId}/people`);
+      const response = await fetch(`${API_BASE_URL}/api/trees/${treeId}/people`, { headers: authHeaders() });
     if (!response.ok) throw new Error(`Failed to load people (${response.status})`);
 
     const people = await response.json() as ApiPerson[];
     return people.map((person) => ({
       id: Number(person['@_id'] ?? person.id),
       firstName: person.firstName,
-      middlename: person.middlename ?? person.middleName,
+      middleName: person.middleName,
       lastName: person.lastName,
       suffix: person.suffix,
       birthDate: person.birthDate,
       deathDate: person.deathDate,
+      spouseID: person.spouseID !== undefined ? Number(person.spouseID) : undefined,
+      parent1ID: person.parent1ID !== undefined ? Number(person.parent1ID) : undefined,
+      parent2ID: person.parent2ID !== undefined ? Number(person.parent2ID) : undefined,
       bio: person.bio,
+      pronouns: person.pronouns,
     }));
   } catch (error) {
     console.error('Failed to acquire data:', error);
@@ -203,7 +300,7 @@ export async function loadDatabase(treeId: string | number): Promise<Person[]> {
 }
 
 export async function addTree(): Promise<Tree> {
-  const response = await fetch(`${API_BASE_URL}/api/trees`, { method: 'POST' });
+  const response = await fetch(`${API_BASE_URL}/api/trees`, { method: 'POST', headers: authHeaders() });
 
   if (!response.ok) {
     const result = await response.json().catch(() => ({})) as { error?: string; message?: string };
@@ -218,7 +315,7 @@ export async function sendToBackend(xmlData: string | null): Promise<void>
 {
   const response = await fetch(`${API_BASE_URL}/api/trees/import`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/xml' },
+    headers: { 'Content-Type': 'application/xml', ...authHeaders() },
     body: xmlData
   });
 

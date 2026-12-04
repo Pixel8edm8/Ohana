@@ -19,6 +19,7 @@
 										<xs:element name="parent1ID" type="xs:positiveInteger" minOccurs="0" nillable="true"/>
 										<xs:element name="parent2ID" type="xs:positiveInteger" minOccurs="0" nillable="true"/>
 										<xs:element name="bio" type="xs:string" minOccurs="0"/>
+										<xs:element name="pronouns" type="xs:string" minOccurs="0"/>
 									</xs:sequence>
 									<xs:attribute name="id" type="xs:positiveInteger" use="required"/>
 								</xs:complexType>
@@ -39,6 +40,7 @@
 														<xs:element name="parent1ID" type="xs:positiveInteger" minOccurs="0" nillable="true"/>
 														<xs:element name="parent2ID" type="xs:positiveInteger" minOccurs="0" nillable="true"/>
 														<xs:element name="bio" type="xs:string" minOccurs="0"/>
+										<xs:element name="pronouns" type="xs:string" minOccurs="0"/>
 													</xs:sequence>
 													<xs:attribute name="type" type="xs:string" use="required"/>
 													<xs:attribute name="personId" type="xs:positiveInteger" use="optional"/>
