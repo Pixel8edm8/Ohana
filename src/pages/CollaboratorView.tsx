@@ -16,7 +16,7 @@ export default function CollaboratorView() {
     <div style={{ padding: 24 }}>
       <h1>Family Tree</h1>
       <p>You are viewing this tree as a collaborator.</p>
-      <FamilyTreeView treeId={treeId} showSuggestAdd />
+      <FamilyTreeView treeId={treeId} showSuggestAdd showSuggestLink />
     </div>
   )
 }

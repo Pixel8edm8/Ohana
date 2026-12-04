@@ -4,6 +4,7 @@ import {
   GENEALOGY_SYMBOLS,
   layoutFamilyTree,
   NODE_HEIGHT,
+  NODE_WIDTH,
 } from '../../src/utils/genealogyLayout';
 import type { Member } from '../../src/types/family';
 
@@ -42,6 +43,54 @@ test('generations pin parents above children and spouses on one layer', () => {
   expect(generations.get('2')).toBe(0);
   expect(generations.get('3')).toBe(1);
   expect(generations.get('4')).toBe(1);
+});
+
+test('children with two parents sit centred under them, as a sibling group', async () => {
+  const dad: Member = { id: '1', firstName: 'Dad', lastName: 'D' };
+  const mom: Member = { id: '2', firstName: 'Mom', lastName: 'M', spouseID: '1' };
+  const kids: Member[] = ['3', '4', '5'].map((id) => ({
+    id,
+    firstName: `Kid${id}`,
+    lastName: 'D',
+    parent1ID: '1',
+    parent2ID: '2',
+  }));
+  const { nodes } = await layoutFamilyTree([dad, mom, ...kids]);
+  const pos = new Map(nodes.map((n) => [n.id, n.position]));
+  const parentsMid = ((pos.get('1')!.x + NODE_WIDTH / 2) + (pos.get('2')!.x + NODE_WIDTH / 2)) / 2;
+  const kidsXs = kids.map((k) => pos.get(k.id)!.x);
+  const groupCentre = (Math.min(...kidsXs) + Math.max(...kidsXs) + NODE_WIDTH) / 2;
+  expect(Math.abs(groupCentre - parentsMid)).toBeLessThan(1);
+});
+
+test('no two cards in a row overlap, even with two crowded families', async () => {
+  const family = (base: number): Member[] => [
+    { id: `${base}`, firstName: 'Dad', lastName: 'D' },
+    { id: `${base + 1}`, firstName: 'Mom', lastName: 'M', spouseID: `${base}` },
+    ...[2, 3, 4].map((n) => ({
+      id: `${base + n}`,
+      firstName: `Kid${n}`,
+      lastName: 'D',
+      parent1ID: `${base}`,
+      parent2ID: `${base + 1}`,
+    })),
+  ];
+  const members = [...family(1), ...family(10)];
+  const { nodes } = await layoutFamilyTree(members);
+  const byRow = new Map<number, { x: number; y: number }[]>();
+  for (const n of nodes) {
+    const row = byRow.get(n.data.generation) ?? [];
+    row.push(n.position);
+    byRow.set(n.data.generation, row);
+  }
+  for (const row of byRow.values()) {
+    const xs = row.map((p) => p.x).sort((a, b) => a - b);
+    for (let i = 1; i < xs.length; i++) {
+      expect(xs[i] - xs[i - 1]).toBeGreaterThanOrEqual(NODE_WIDTH);
+    }
+    const ys = row.map((p) => p.y);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeLessThan(NODE_HEIGHT);
+  }
 });
 
 test('the layout puts parents above children and is deterministic', async () => {

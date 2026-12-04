@@ -147,6 +147,27 @@ export function createApp(
     }
   });
 
+  // List every tree as a summary: id, how many people it holds, how many
+  // suggestions are waiting, and whether the caller owns it. No member data
+  // leaves here — the tree manager only needs the counts. One admin can own
+  // many trees; there is no per-admin limit (see xmlTools.addTree).
+  app.get("/api/trees", async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const xmlData = await readXML(filePath);
+      const caller = await callerForRead(req);
+      res.json(
+        xmlData.families.tree.map((t) => ({
+          id: t.id,
+          memberCount: t.people.length,
+          pendingCount: t.pendingChanges?.length ?? 0,
+          isOwner: isOwner(t, caller),
+        })),
+      );
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // One-tree payload used by FamilyTreeView's fetchFamilyDatabaseData().
   app.get(
     "/api/trees/:treeId",
