@@ -127,10 +127,56 @@ export interface FamilyTree {
   pendingChanges?: PendingChange[];
 }
 
+// One row of the <admins> registry: the verified admins, keyed by the hash
+// of their Google `sub`. The raw `sub` is never stored. A tree's
+// adminUserId points at one of these ids; a tree whose adminUserId is the
+// legacy placeholder has no row here yet — it is unclaimed.
+export interface AdminRecord {
+  id: string;
+  provider?: string;
+  email?: string;
+  name?: string;
+  firstSeen?: string;
+}
+
 export interface OhanaXML {
   families: {
+    admins?: AdminRecord[];
     tree: FamilyTree[];
   };
+}
+
+/** The legacy marker for a tree nobody has claimed yet. Never an identity. */
+export const LEGACY_UNCLAIMED_ADMIN_ID = 'placeholder-user';
+
+/** True when no verified admin owns this tree yet. */
+export function isUnclaimed(tree: FamilyTree): boolean {
+  return !tree.adminUserId || tree.adminUserId === LEGACY_UNCLAIMED_ADMIN_ID;
+}
+
+export interface TreeSummary {
+  id: string;
+  memberCount: number;
+  pendingCount: number;
+  isOwner: boolean;
+  claimed: boolean;
+  adminName?: string;
+}
+
+/** List every tree as a summary: id, size, waiting suggestions, and whether
+ * the caller owns it. No member data leaves here — the tree manager only
+ * needs the counts. One admin can own many trees; there is no per-admin
+ * limit. */
+export function summarizeTrees(data: OhanaXML, callerAdminId: string | null): TreeSummary[] {
+  const byId = new Map((data.families.admins ?? []).map((a) => [a.id, a]));
+  return data.families.tree.map((t) => ({
+    id: t.id,
+    memberCount: t.people.length,
+    pendingCount: t.pendingChanges?.length ?? 0,
+    isOwner: callerAdminId !== null && t.adminUserId === callerAdminId,
+    claimed: !isUnclaimed(t),
+    adminName: byId.get(t.adminUserId)?.name,
+  }));
 }
 
 const POSITIVE_INTEGER = /^[1-9]\d*$/;
@@ -147,6 +193,11 @@ export function validateOhanaXml(data: OhanaXML): string[] {
   const errors: string[] = [];
   if (!data || !data.families || !Array.isArray(data.families.tree)) {
     return ['Document must have a <families> element containing <tree> elements.'];
+  }
+  for (const admin of data.families.admins ?? []) {
+    if (typeof admin.id !== 'string' || admin.id.trim() === '') {
+      errors.push('An <admin> record is missing its id.');
+    }
   }
   const treeIds = new Set<string>();
   for (const tree of data.families.tree) {
@@ -385,15 +436,21 @@ function normalizePendingChange(
   const change: PendingChange = { type, ...(personId !== undefined ? { personId } : {}) };
   const middleName = asString(raw.middleName ?? raw.middlename);
   if (middleName !== undefined && middleName !== '') change.middleName = middleName;
+  else if (middleName === '') change.middleName = '';
   const bio = asString(raw.bio ?? raw.notes);
   if (bio !== undefined && bio !== '') change.bio = bio;
+  else if (bio === '') change.bio = '';
   for (const field of ['firstName', 'lastName', 'suffix', 'birthDate', 'deathDate', 'pronouns'] as const) {
     const value = asString(raw[field]);
     if (value !== undefined && value !== '') change[field] = value;
+    else if (value === '') change[field] = '';
   }
   for (const field of ['spouseID', 'parent1ID', 'parent2ID'] as const) {
     const rawLink = asString(raw[field]);
-    if (rawLink !== undefined && rawLink !== '') {
+    if (rawLink === '') {
+      // An empty link element is a proposal to clear that link.
+      change[field] = '';
+    } else if (rawLink !== undefined && rawLink !== '') {
       const mapped = idRemap.get(rawLink) ?? rawLink;
       if (isPositiveInteger(mapped) && knownIds.has(mapped)) change[field] = mapped;
     }
@@ -490,6 +547,21 @@ function normalizeTree(raw: Record<string, unknown>): FamilyTree {
   };
 }
 
+function normalizeAdmins(raw: unknown): AdminRecord[] {
+  const entries = toArray(
+    (raw as { admin?: Record<string, unknown> | Record<string, unknown>[] } | undefined)?.admin,
+  );
+  return entries
+    .map((entry) => ({
+      id: asString(entry['@_id'] ?? entry.id) ?? '',
+      provider: asString(entry['@_provider'] ?? entry.provider),
+      email: asString(entry.email),
+      name: asString(entry.name),
+      firstSeen: asString(entry.firstSeen),
+    }))
+    .filter((admin) => admin.id !== '');
+}
+
 export async function readXML(filePath = XML_PATH): Promise<OhanaXML> {
   try {
     const xmlContent = await fs.readFile(filePath, 'utf-8');
@@ -501,11 +573,16 @@ export async function readXML(filePath = XML_PATH): Promise<OhanaXML> {
       };
     }
     const parsed = parser.parse(xmlContent) as {
-      families?: { tree?: Record<string, unknown> | Record<string, unknown>[] };
+      families?: {
+        admins?: unknown;
+        tree?: Record<string, unknown> | Record<string, unknown>[];
+      };
     };
     const rawTrees = toArray(parsed?.families?.tree);
+    const admins = normalizeAdmins(parsed?.families?.admins);
     return {
       families: {
+        ...(admins.length > 0 ? { admins } : {}),
         tree:
           rawTrees.length > 0
             ? rawTrees.map(normalizeTree)
@@ -540,7 +617,10 @@ function changeToXml(c: PendingChange): Record<string, unknown> {
   if (c.personId !== undefined && c.personId !== '') out['@_personId'] = c.personId;
   for (const field of PERSON_FIELD_ORDER) {
     const value = c[field];
-    if (value !== undefined && value !== '') out[field] = value;
+    // An empty string is a real proposal: it clears the field on approval
+    // (see approveChange). Writing it out as an empty element keeps the
+    // key present through a re-read.
+    if (value !== undefined) out[field] = value;
   }
   return out;
 }
@@ -558,6 +638,19 @@ export async function writeXML(data: OhanaXML, filePath = XML_PATH): Promise<Oha
     families: {
       '@_xmlns:xsi': 'http://www.w3.org/2001/XMLSchema-instance',
       '@_xsi:noNamespaceSchemaLocation': 'OhanaXSD.xsd',
+      ...(data.families.admins && data.families.admins.length > 0
+        ? {
+            admins: {
+              admin: data.families.admins.map((a) => ({
+                '@_id': a.id,
+                ...(a.provider ? { '@_provider': a.provider } : {}),
+                ...(a.email ? { email: a.email } : {}),
+                ...(a.name ? { name: a.name } : {}),
+                ...(a.firstSeen ? { firstSeen: a.firstSeen } : {}),
+              })),
+            },
+          }
+        : {}),
       tree: data.families.tree.map((t) => ({
         '@_id': t.id,
         '@_adminUserId': t.adminUserId,
@@ -723,17 +816,93 @@ export function deriveRelationships(tree: FamilyTree): Relationship[] {
 
 export async function addTree(
   adminUserId: string,
-  filePath = XML_PATH
+  filePath = XML_PATH,
+  adminProfile?: { email?: string; name?: string },
 ): Promise<FamilyTree> {
   const data = await readXML(filePath);
+  // Millisecond timestamps collide when two trees are created in the same
+  // millisecond (e.g. double-clicking "Create"); bump until the id is
+  // unused so a second tree never silently lands in the first one's id.
+  let id = Date.now();
+  while (data.families.tree.some((t) => t.id === String(id))) id += 1;
   const created: FamilyTree = {
-    id: String(Date.now()),
+    id: String(id),
     adminUserId,
     people: [],
   };
   data.families.tree.push(created);
+  if (adminUserId && adminUserId !== LEGACY_UNCLAIMED_ADMIN_ID) {
+    upsertAdminInPlace(data, {
+      id: adminUserId,
+      provider: 'google',
+      email: adminProfile?.email,
+      name: adminProfile?.name,
+      firstSeen: new Date().toISOString(),
+    });
+  }
   await writeXML(data, filePath);
   return created;
+}
+
+/** Insert or refresh one row of the <admins> registry in already-read data. */
+export function upsertAdminInPlace(data: OhanaXML, admin: AdminRecord): AdminRecord {
+  const admins = (data.families.admins ??= []);
+  const existing = admins.find((a) => a.id === admin.id);
+  if (existing) {
+    if (admin.email) existing.email = admin.email;
+    if (admin.name) existing.name = admin.name;
+    existing.firstSeen ??= admin.firstSeen ?? new Date().toISOString();
+    return existing;
+  }
+  const record: AdminRecord = {
+    id: admin.id,
+    provider: admin.provider ?? 'google',
+    email: admin.email,
+    name: admin.name,
+    firstSeen: admin.firstSeen ?? new Date().toISOString(),
+  };
+  admins.push(record);
+  return record;
+}
+
+/** Record a verified admin (by hashed id) in the file, creating the row. */
+export async function registerAdmin(
+  admin: AdminRecord,
+  filePath = XML_PATH,
+): Promise<AdminRecord> {
+  const data = await readXML(filePath);
+  const record = upsertAdminInPlace(data, admin);
+  await writeXML(data, filePath);
+  return record;
+}
+
+/**
+ * Claim an unclaimed tree for a verified admin. Returns null when the tree
+ * does not exist, and `{ alreadyOwned: true }` when another admin owns it —
+ * a claim never takes a tree away from its owner.
+ */
+export async function claimTree(
+  treeId: string,
+  adminId: string,
+  filePath = XML_PATH,
+  adminProfile?: { email?: string; name?: string },
+): Promise<FamilyTree | { alreadyOwned: true } | null> {
+  const data = await readXML(filePath);
+  const tree = data.families.tree.find((t) => t.id === treeId);
+  if (!tree) return null;
+  if (!isUnclaimed(tree)) {
+    return tree.adminUserId === adminId ? tree : { alreadyOwned: true };
+  }
+  tree.adminUserId = adminId;
+  upsertAdminInPlace(data, {
+    id: adminId,
+    provider: 'google',
+    email: adminProfile?.email,
+    name: adminProfile?.name,
+    firstSeen: new Date().toISOString(),
+  });
+  await writeXML(data, filePath);
+  return tree;
 }
 
 export async function addFamily(
@@ -1001,6 +1170,19 @@ export async function submitChange(
   const tree = resolveTree(data, String(treeId));
   tree.pendingChanges ??= [];
   const fields = pickFields((change.data ?? {}) as Record<string, unknown>);
+  // An explicitly empty field is a proposal to CLEAR that field (e.g. a
+  // collaborator suggesting a relationship be removed). pickFields drops
+  // empty values, so re-add them here — without the key, approval could
+  // not tell "clear this" from "leave it alone".
+  for (const field of PERSON_FIELD_ORDER) {
+    if (
+      change.data !== undefined &&
+      field in (change.data as Record<string, unknown>) &&
+      (change.data as Record<string, unknown>)[field] === ''
+    ) {
+      (fields as Record<string, string>)[field] = '';
+    }
+  }
   const personId =
     change.personId === undefined ? undefined : String(change.personId);
   const pendingChange: PendingChange = {

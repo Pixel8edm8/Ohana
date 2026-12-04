@@ -1,6 +1,23 @@
 import type { Member, PendingChange, Relationship } from './types/family';
 import { authHeaders, clearIdToken } from './auth';
 
+// Reads an error out of a failed response as a human-readable message.
+// The backend answers errors as JSON ({"error": "..."}), so reading the
+// raw body would show the user `{"error":"Person not found"}` verbatim —
+// parse it and return just the message instead.
+async function readErrorMessage(response: Response, fallback: string): Promise<string> {
+  const text = await response.text().catch(() => '');
+  if (!text.trim()) return fallback;
+  try {
+    const parsed = JSON.parse(text) as { error?: unknown; message?: unknown };
+    if (typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error;
+    if (typeof parsed.message === 'string' && parsed.message.trim()) return parsed.message;
+  } catch {
+    // Not JSON — the body itself is the message.
+  }
+  return text;
+}
+
 // The backend answers 401 when the Google ID token is invalid or expired
 // (ID tokens last about an hour). Drop the stale token so the next call
 // goes out unsigned instead of failing the same way forever; the UI then
@@ -29,6 +46,10 @@ export interface FamilyDatabasePayload {
   adminUserId?: string;
   /** True when the signed-in caller owns this tree. */
   isOwner?: boolean;
+  /** False for a legacy tree nobody has claimed yet. */
+  claimed?: boolean;
+  /** Display name of the owner, when the backend knows it. */
+  adminName?: string;
 }
 
 export interface Person {
@@ -102,13 +123,33 @@ function normalizeDatabasePayload(json: unknown): FamilyDatabasePayload {
     relationships?: unknown;
     adminUserId?: unknown;
     isOwner?: unknown;
+    claimed?: unknown;
+    adminName?: unknown;
   };
   return {
     members: asArray(data.members ?? data.people) as Member[],
     relationships: asArray(data.relationships) as Relationship[],
     adminUserId: typeof data.adminUserId === 'string' ? data.adminUserId : undefined,
     isOwner: data.isOwner === true,
+    claimed: data.claimed === true,
+    adminName: typeof data.adminName === 'string' ? data.adminName : undefined,
   };
+}
+
+export interface MeResponse {
+  authenticated: boolean;
+  adminId: string | null;
+  email: string | null;
+  name: string | null;
+}
+
+/** Who is signed in, if anyone (GET /api/me). */
+export async function fetchMe(): Promise<MeResponse> {
+  const response = await apiFetch(`${API_BASE_URL}/api/me`, { headers: authHeaders() });
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response, `Failed to check sign-in (${response.status})`));
+  }
+  return (await response.json()) as MeResponse;
 }
 
 /**
@@ -140,8 +181,8 @@ export async function addPersonToTree(treeId: string, person: Partial<Member>): 
     },
   );
   if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(detail || `Failed to add family member (${response.status})`);
+    const detail = await readErrorMessage(response, `Failed to add family member (${response.status})`);
+    throw new Error(detail);
   }
   return (await response.json()) as Member;
 }
@@ -159,8 +200,8 @@ export async function addRelationshipToTree(
     body: JSON.stringify({ ...relationship, treeId }),
   });
   if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(detail || `Failed to add relationship (${response.status})`);
+    const detail = await readErrorMessage(response, `Failed to add relationship (${response.status})`);
+    throw new Error(detail);
   }
   return normalizeDatabasePayload(await response.json());
 }
@@ -180,8 +221,8 @@ export async function deleteRelationshipFromDatabase(
     { method: 'DELETE', headers: authHeaders() },
   );
   if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(detail || `Failed to delete relationship (${response.status})`);
+    const detail = await readErrorMessage(response, `Failed to delete relationship (${response.status})`);
+    throw new Error(detail);
   }
   return normalizeDatabasePayload(await response.json());
 }
@@ -195,8 +236,8 @@ export async function deletePersonFromTree(
     { method: 'DELETE', headers: authHeaders() },
   );
   if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(detail || `Failed to remove family member (${response.status})`);
+    const detail = await readErrorMessage(response, `Failed to remove family member (${response.status})`);
+    throw new Error(detail);
   }
 }
 
@@ -217,8 +258,8 @@ export async function updatePersonInTree(
     },
   );
   if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(detail || `Failed to update family member (${response.status})`);
+    const detail = await readErrorMessage(response, `Failed to update family member (${response.status})`);
+    throw new Error(detail);
   }
   return (await response.json()) as Member;
 }
@@ -267,8 +308,8 @@ export async function approveChange(treeId: string | number, changeId: string): 
     { method: 'POST', headers: authHeaders() },
   );
   if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(detail || `Failed to approve suggestion (${response.status})`);
+    const detail = await readErrorMessage(response, `Failed to approve suggestion (${response.status})`);
+    throw new Error(detail);
   }
 }
 
@@ -278,8 +319,8 @@ export async function rejectChange(treeId: string | number, changeId: string): P
     { method: 'POST', headers: authHeaders() },
   );
   if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(detail || `Failed to deny suggestion (${response.status})`);
+    const detail = await readErrorMessage(response, `Failed to deny suggestion (${response.status})`);
+    throw new Error(detail);
   }
 }
 
@@ -326,6 +367,10 @@ export interface TreeSummary {
   memberCount: number;
   pendingCount: number;
   isOwner: boolean;
+  /** False for a legacy tree nobody has claimed yet. */
+  claimed: boolean;
+  /** Display name of the owner, when the backend knows it. */
+  adminName?: string;
 }
 
 // Every tree on the backend, as summaries (no member data). One admin can
@@ -333,9 +378,21 @@ export interface TreeSummary {
 export async function fetchTrees(): Promise<TreeSummary[]> {
   const response = await apiFetch(`${API_BASE_URL}/api/trees`, { headers: authHeaders() });
   if (!response.ok) {
-    throw new Error(`Failed to list trees (${response.status} ${response.statusText})`);
+    throw new Error(await readErrorMessage(response, `Failed to list trees (${response.status} ${response.statusText})`));
   }
   return (await response.json()) as TreeSummary[];
+}
+
+/** Claim a legacy unclaimed tree for the signed-in admin. */
+export async function claimTree(treeId: string): Promise<TreeSummary> {
+  const response = await apiFetch(
+    `${API_BASE_URL}/api/trees/${encodeURIComponent(treeId)}/claim`,
+    { method: 'POST', headers: authHeaders() },
+  );
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response, `Failed to claim tree (${response.status})`));
+  }
+  return (await response.json()) as TreeSummary;
 }
 
 // Deleting a tree is owner-only on the backend (403 otherwise).
@@ -345,8 +402,8 @@ export async function deleteTree(treeId: string): Promise<void> {
     { method: 'DELETE', headers: authHeaders() },
   );
   if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(detail || `Failed to delete tree (${response.status})`);
+    const detail = await readErrorMessage(response, `Failed to delete tree (${response.status})`);
+    throw new Error(detail);
   }
 }
 

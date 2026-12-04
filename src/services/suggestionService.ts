@@ -2,6 +2,21 @@ import { API_BASE_URL, apiFetch } from "../api";
 import { authHeaders } from "../auth";
 import type { PersonChanges } from "../types/suggestionTypes";
 
+// Same rule as src/api.ts: the backend answers errors as JSON, so read the
+// plain message out of the body instead of showing the user raw JSON.
+async function readErrorMessage(response: Response, fallback: string): Promise<string> {
+  const text = await response.text().catch(() => "");
+  if (!text.trim()) return fallback;
+  try {
+    const parsed = JSON.parse(text) as { error?: unknown; message?: unknown };
+    if (typeof parsed.error === "string" && parsed.error.trim()) return parsed.error;
+    if (typeof parsed.message === "string" && parsed.message.trim()) return parsed.message;
+  } catch {
+    // Not JSON — the body itself is the message.
+  }
+  return text;
+}
+
 // One API host for the whole app — see src/api.ts. A suggestion is a
 // <change> in the tree's <pendingChanges> (Ohana.xsd); the backend stores
 // only the change type, the person id, and the proposed field values, so
@@ -21,8 +36,7 @@ export async function submitPersonSuggestion(
     }),
   });
   if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(detail || "Could not submit suggestion.");
+    throw new Error(await readErrorMessage(response, "Could not submit suggestion."));
   }
 
   return response.json().catch(() => ({}));
@@ -41,8 +55,7 @@ export async function submitNewPersonSuggestion(
     }),
   });
   if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(detail || "Could not submit suggestion.");
+    throw new Error(await readErrorMessage(response, "Could not submit suggestion."));
   }
 
   return response.json().catch(() => ({}));
@@ -63,11 +76,59 @@ export async function submitDeletePersonSuggestion(
     }),
   });
   if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(detail || "Could not submit suggestion.");
+    throw new Error(await readErrorMessage(response, "Could not submit suggestion."));
   }
 
   return response.json().catch(() => ({}));
+}
+
+// A collaborator proposes REMOVING a relationship. This is a suggestion
+// like any other — nothing is removed until the owner approves it. It
+// becomes one 'edit' suggestion that clears the ID field the link lives
+// on (an empty value clears the field on approval, see backend/xmlTools).
+// Parent: the link lives on the child; Child: on the child (fromId);
+// Spouse: on fromId (the mutual back-link clears on approval too).
+export async function submitDeleteLinkSuggestion(
+  treeId: string,
+  fromId: string,
+  toId: string,
+  kind: 'Parent' | 'Child' | 'Spouse',
+  members: Array<{ id: string; parent1ID?: string; parent2ID?: string; spouseID?: string }>,
+): Promise<unknown> {
+  const byId = new Map(members.map((m) => [m.id, m]));
+  let personId: string;
+  let data: PersonChanges;
+  if (kind === 'Parent') {
+    // fromId is the parent of toId: the link lives on the child.
+    const child = byId.get(toId);
+    if (!child) throw new Error('That person is not in this tree.');
+    if (child.parent1ID === fromId) {
+      personId = toId;
+      data = { parent1ID: '' };
+    } else if (child.parent2ID === fromId) {
+      personId = toId;
+      data = { parent2ID: '' };
+    } else {
+      throw new Error('That relationship no longer exists.');
+    }
+  } else if (kind === 'Child') {
+    // fromId is the child of toId: the link lives on fromId.
+    const child = byId.get(fromId);
+    if (!child) throw new Error('That person is not in this tree.');
+    if (child.parent1ID === toId) {
+      personId = fromId;
+      data = { parent1ID: '' };
+    } else if (child.parent2ID === toId) {
+      personId = fromId;
+      data = { parent2ID: '' };
+    } else {
+      throw new Error('That relationship no longer exists.');
+    }
+  } else {
+    personId = fromId;
+    data = { spouseID: '' };
+  }
+  return submitPersonSuggestion(treeId, personId, data);
 }
 
 // A collaborator proposes a relationship between two people. A link is an

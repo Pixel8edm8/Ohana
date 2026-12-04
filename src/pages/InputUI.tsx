@@ -6,6 +6,8 @@ import {
 } from 'lucide-react'
 import type { Connection } from '@xyflow/react'
 import { addTree, addPersonToTree, addRelationshipToTree, approveChange, deletePersonFromTree, fetchFamilyDatabaseData, fetchPendingChanges, rejectChange, updatePersonInTree } from '../api'
+import { submitLinkSuggestion } from '../services/suggestionService'
+import NotLoggedIn from '../components/NotLoggedIn'
 import { clearIdToken, getProfile, isTokenExpired, signOut, type GoogleProfile } from '../auth'
 import { FamilyTreeView } from './FamilyTreeView'
 import { SuggestionsOverlay, changeKey } from '../components/SuggestionsOverlay'
@@ -89,7 +91,25 @@ function InputUI() {
   const [activeTab, setActiveTab] = useState<'all' | 'living' | 'deceased'>('all')
   const [showAll, setShowAll] = useState(false)
   const [notice, setNotice] = useState('')
+  // Errors render in a red banner with an X; successes in the green one
+  // with a check. A raw backend error body is never shown as-is — api.ts
+  // parses {"error": "..."} down to the plain message first.
+  const [noticeIsError, setNoticeIsError] = useState(false)
   const [treeError, setTreeError] = useState('')
+  // Bumped when the user signs in from the not-logged-in page, so the
+  // mount effect re-runs and loads the tree.
+  const [signedInNonce, setSignedInNonce] = useState(0)
+
+  function showNotice(message: string) {
+    setNoticeIsError(false)
+    setNotice(message)
+    window.setTimeout(() => setNotice(''), 4500)
+  }
+
+  function showError(message: string) {
+    setNoticeIsError(true)
+    setNotice(message)
+  }
   // Owner review state: pending suggestions from the backend, whether the
   // signed-in caller owns this tree, and the ones parked for later. The
   // set-aside list lives only here (the schema has no place for it).
@@ -152,6 +172,16 @@ function InputUI() {
   useEffect(() => {
     let cancelled = false
 
+    // The editor requires a sign-in. With nobody signed in there is no
+    // tree to load and no tree to create — the not-logged-in page renders
+    // instead (see the gate above the return).
+    if (!getProfile()) {
+      setShowManager(false)
+      return () => {
+        cancelled = true
+      }
+    }
+
     // The tree id lives in the URL (?treeId=...), so a refresh or a shared
     // link reopens the same tree instead of starting a new empty one.
     // ?new=1 (the landing page's "Create a New Tree") creates one. With
@@ -186,18 +216,30 @@ function InputUI() {
           await loadTreeData(backendTreeId)
         } catch (error: unknown) {
           if (cancelled) return
+          // The token died while the page was open: clear it and fall back
+          // to the sign-in page instead of looping on the same 401.
+          if (error instanceof Error && /401/.test(error.message)) {
+            clearIdToken()
+            setProfile(null)
+            return
+          }
           setTreeError(error instanceof Error ? error.message : 'Could not load the family tree.')
         }
       })
       .catch((error: unknown) => {
         if (cancelled) return
+        if (error instanceof Error && /401/.test(error.message)) {
+          clearIdToken()
+          setProfile(null)
+          return
+        }
         setTreeError(error instanceof Error ? error.message : 'Could not create the family tree.')
       })
 
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [signedInNonce])
 
   /** Re-reads the tree from the backend after a save, so the form, the
    * directory, and the tree view all show the same saved data. Pending
@@ -238,7 +280,7 @@ function InputUI() {
       setNotice(decision === 'approve' ? 'Suggestion approved.' : 'Suggestion denied.')
       window.setTimeout(() => setNotice(''), 4500)
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not update the suggestion.')
+      showError(error instanceof Error ? error.message : 'Could not update the suggestion.')
     }
   }
 
@@ -349,7 +391,7 @@ function InputUI() {
   async function handleConnectSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!treeId) {
-      setNotice('The family tree is still initializing.')
+      showError('The family tree is still initializing.')
       return
     }
     if (!connectFromId || !connectToId || !connectKind || connectFromId === connectToId) return
@@ -370,30 +412,37 @@ function InputUI() {
     )
 
     if (alreadyExists) {
-      setNotice('This relationship already exists.')
+      showError('This relationship already exists.')
       return
     }
 
-    // One call: the backend writes the link onto the people (a parent link
-    // sets the child's parent1ID/parent2ID, a spouse link sets both
-    // spouseIDs). The reciprocal view is derived, not stored.
+    // A collaborator never adds a relationship directly: the link goes to
+    // the owner as a suggestion for review. Only the owner writes the link
+    // onto the people (a parent link sets the child's parent1ID/parent2ID,
+    // a spouse link sets both spouseIDs). The reciprocal view is derived,
+    // not stored.
     try {
-      await addRelationshipToTree(treeId, { fromId: connectFromId, toId: connectToId, kind })
-      await refreshFromBackend()
+      if (isOwner) {
+        await addRelationshipToTree(treeId, { fromId: connectFromId, toId: connectToId, kind })
+        await refreshFromBackend()
+        setNotice(`Connected ${fullName(fromMember)} and ${fullName(toMember)}.`)
+      } else {
+        await submitLinkSuggestion(treeId, connectFromId, connectToId, kind, members)
+        setNotice(`Link suggestion submitted for admin review — ${fullName(fromMember)} and ${fullName(toMember)}.`)
+      }
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not save the connection.')
+      showError(error instanceof Error ? error.message : 'Could not save the connection.')
       return
     }
     setConnectKind('')
     setFormMode('add')
-    setNotice(`Connected ${fullName(fromMember)} and ${fullName(toMember)}.`)
     window.setTimeout(() => setNotice(''), 4500)
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!treeId) {
-      setNotice('The family tree is still initializing.')
+      showError('The family tree is still initializing.')
       return
     }
     const cleanFirst = firstName.trim()
@@ -402,18 +451,18 @@ function InputUI() {
     const today = getTodayDate()
 
     if (birthDate && birthDate > today) {
-      setNotice('Date of birth cannot be in the future.')
+      showError('Date of birth cannot be in the future.')
       return
     }
 
     if (!isLiving && deathDate) {
       if (deathDate > today) {
-        setNotice('Date of passing cannot be in the future.')
+        showError('Date of passing cannot be in the future.')
         return
       }
 
       if (birthDate && deathDate < birthDate) {
-        setNotice('Date of passing cannot be before the date of birth.')
+        showError('Date of passing cannot be before the date of birth.')
         return
       }
     }
@@ -461,7 +510,15 @@ function InputUI() {
       }
       await refreshFromBackend()
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not save the family member.')
+      // Editing someone who was removed since the page loaded: say so in
+      // plain words and re-read the tree, instead of showing the raw
+      // backend error (`{"error":"Person not found"}`).
+      if (editingId && error instanceof Error && /not found/i.test(error.message)) {
+        showError(`${fullName(newMember as Member)} is no longer in this tree. The list has been refreshed.`)
+        await refreshFromBackend()
+        return
+      }
+      showError(error instanceof Error ? error.message : 'Could not save the family member.')
       return
     }
     resetForm()
@@ -479,7 +536,7 @@ function InputUI() {
       await deletePersonFromTree(treeId, memberId)
       await refreshFromBackend()
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not remove the family member.')
+      showError(error instanceof Error ? error.message : 'Could not remove the family member.')
     }
   }
 
@@ -492,6 +549,19 @@ function InputUI() {
 
   const fromPerson = memberById.get(connectFromId)
   const toPerson = memberById.get(connectToId)
+
+  // Admin pages require a sign-in: anyone else gets the sign-in page,
+  // never the editor and never a prompt to create yet another tree.
+  if (!profile) {
+    return (
+      <NotLoggedIn
+        onSignedIn={() => {
+          setProfile(getProfile())
+          setSignedInNonce((n) => n + 1)
+        }}
+      />
+    )
+  }
 
   return (
     <div className="app-shell">
@@ -601,8 +671,17 @@ function InputUI() {
             </div>
           </div>
 
-          {treeError && <div className="success-banner" role="alert">{treeError}</div>}
-          {notice && <div className="success-banner" role="status"><Check size={17} /> {notice}<button type="button" onClick={() => setNotice('')} aria-label="Dismiss"><X size={15} /></button></div>}
+          {treeError && <div className="error-banner" role="alert"><X size={17} /> {treeError}</div>}
+          {notice && (noticeIsError ? (
+            <div className="error-banner" role="alert"><X size={17} /> {notice}<button type="button" onClick={() => setNotice('')} aria-label="Dismiss"><X size={15} /></button></div>
+          ) : (
+            <div className="success-banner" role="status"><Check size={17} /> {notice}<button type="button" onClick={() => setNotice('')} aria-label="Dismiss"><X size={15} /></button></div>
+          ))}
+          {treeId && !isOwner && (
+            <div role="note" style={{ marginBottom: 12, padding: '10px 14px', borderRadius: 8, backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', color: '#1e40af', fontSize: 13 }}>
+              This tree belongs to someone else — you can view it and suggest changes, but only its owner can edit it directly.
+            </div>
+          )}
 
           {showManager ? (
             <TreeManager onOpen={(id) => void openTreeFromManager(id)} />
@@ -612,7 +691,7 @@ function InputUI() {
             <section className="form-card" id="member-form-card">
               <div className="card-heading">
                 <div>
-                  <h2>{formMode === 'connect' ? 'Connect existing family members' : editingId ? 'Edit family member' : 'Add a family member'}</h2>
+                  <h2>{formMode === 'connect' ? (isOwner ? 'Connect existing family members' : 'Suggest a relationship') : editingId ? 'Edit family member' : 'Add a family member'}</h2>
                 </div>
                 {members.length >= 2 && (
                   <div className="living-toggle" role="group" aria-label="Form mode">
@@ -707,7 +786,7 @@ function InputUI() {
                         Cancel
                       </button>
                       <button type="submit" className="button-primary">
-                        Save connection <ArrowRight size={16} />
+                        {isOwner ? 'Save connection' : 'Submit link suggestion'} <ArrowRight size={16} />
                       </button>
                     </div>
                   </div>

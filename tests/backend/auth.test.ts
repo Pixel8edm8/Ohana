@@ -91,23 +91,57 @@ test('GET /api/trees lists every tree with counts and ownership', async () => {
 
   const listed = await req('GET', '/api/trees', 'owner-token');
   expect(listed.status).toBe(200);
-  const trees = listed.json as unknown as Array<{ id: string; memberCount: number; pendingCount: number; isOwner: boolean }>;
+  const trees = listed.json as unknown as Array<{ id: string; memberCount: number; pendingCount: number; isOwner: boolean; claimed: boolean }>;
   const mine = trees.find((t) => t.id === firstId);
   const theirs = trees.find((t) => t.id === secondId);
-  expect(mine).toMatchObject({ memberCount: 1, pendingCount: 0, isOwner: true });
-  expect(theirs).toMatchObject({ memberCount: 0, pendingCount: 0, isOwner: false });
+  expect(mine).toMatchObject({ memberCount: 1, pendingCount: 0, isOwner: true, claimed: true });
+  expect(theirs).toMatchObject({ memberCount: 0, pendingCount: 0, isOwner: false, claimed: true });
   // No member data leaks into the list.
   expect(JSON.stringify(listed.json)).not.toContain('Al');
 });
 
-test('an unsigned caller may work an unclaimed tree but never a claimed one', async () => {
-  const created = await req('POST', '/api/trees');
-  expect(created.status).toBe(201);
-  const treeId = String((created.json as { id: string }).id);
+test('creating or listing trees needs a sign-in', async () => {
+  expect((await req('POST', '/api/trees')).status).toBe(401);
+  expect((await req('GET', '/api/trees')).status).toBe(401);
+});
 
-  // Unclaimed: unsigned mutation is allowed (dev mode).
+test('GET /api/me reports who is signed in', async () => {
+  const anon = await req('GET', '/api/me');
+  expect(anon.json).toMatchObject({ authenticated: false, adminId: null });
+  const owner = await req('GET', '/api/me', 'owner-token');
+  expect(owner.json).toMatchObject({
+    authenticated: true,
+    adminId: hashAdminId('owner-1'),
+    email: 'owner@example.com',
+  });
+});
+
+test('a token that cannot be verified is a 503 when Google is not configured', async () => {
+  // No injected verifier and no GOOGLE_CLIENT_ID: the server cannot check
+  // the token at all, so it refuses instead of guessing.
+  const saved = process.env.GOOGLE_CLIENT_ID;
+  delete process.env.GOOGLE_CLIENT_ID;
+  const plainApp = createApp(xmlPath);
+  const plainServer = plainApp.listen(0);
+  await new Promise<void>((resolve) => plainServer.on('listening', resolve));
+  try {
+    const { port } = plainServer.address() as AddressInfo;
+    const res = await fetch(`http://127.0.0.1:${port}/api/trees`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer some-token' },
+    });
+    expect(res.status).toBe(503);
+  } finally {
+    await new Promise<void>((resolve) => plainServer.close(() => resolve()));
+    if (saved !== undefined) process.env.GOOGLE_CLIENT_ID = saved;
+  }
+});
+
+test('an unsigned caller may not mutate anything; the first signed-in mutation claims an unclaimed tree', async () => {
+  // The app starts with the default tree ("1"), which nobody owns yet.
+  const treeId = '1';
   const unsigned = await req('POST', `/api/trees/${treeId}/people`, undefined, { firstName: 'Al', lastName: 'A' });
-  expect(unsigned.status).toBe(201);
+  expect(unsigned.status).toBe(401);
 
   // First signed-in mutation claims the tree for that caller.
   const claim = await req('POST', `/api/trees/${treeId}/people`, 'owner-token', { firstName: 'Bo', lastName: 'B' });
@@ -116,10 +150,28 @@ test('an unsigned caller may work an unclaimed tree but never a claimed one', as
   const asOwner = await req('GET', `/api/trees/${treeId}`, 'owner-token');
   expect(asOwner.json?.adminUserId).toBe(hashAdminId('owner-1'));
   expect(asOwner.json?.isOwner).toBe(true);
+  expect(asOwner.json?.claimed).toBe(true);
 
-  expect((await req('POST', `/api/trees/${treeId}/people`, undefined, { firstName: 'Cy', lastName: 'C' })).status).toBe(403);
+  expect((await req('POST', `/api/trees/${treeId}/people`, undefined, { firstName: 'Cy', lastName: 'C' })).status).toBe(401);
   expect((await req('POST', `/api/trees/${treeId}/people`, 'other-token', { firstName: 'Cy', lastName: 'C' })).status).toBe(403);
   expect((await req('POST', `/api/trees/${treeId}/people`, 'owner-token', { firstName: 'Cy', lastName: 'C' })).status).toBe(201);
+});
+
+test('the claim endpoint claims an unclaimed tree, 409s when owned, 404s when missing', async () => {
+  // Default tree "1" starts unclaimed.
+  expect((await req('POST', '/api/trees/1/claim')).status).toBe(401);
+  const claimed = await req('POST', '/api/trees/1/claim', 'owner-token');
+  expect(claimed.status).toBe(200);
+  expect(claimed.json).toMatchObject({ id: '1', isOwner: true, claimed: true });
+  // Re-claiming your own tree is fine; another admin gets a 409.
+  expect((await req('POST', '/api/trees/1/claim', 'owner-token')).status).toBe(200);
+  expect((await req('POST', '/api/trees/1/claim', 'other-token')).status).toBe(409);
+  expect((await req('POST', '/api/trees/999999/claim', 'owner-token')).status).toBe(404);
+
+  // Claiming records the admin (by hash, never the raw sub) in the file.
+  const xml = fs.readFileSync(xmlPath, 'utf-8');
+  expect(xml).toContain(hashAdminId('owner-1'));
+  expect(xml).not.toContain('owner-1');
 });
 
 test('an invalid token is a 401 on mutation', async () => {
@@ -144,7 +196,7 @@ test('anyone may suggest, only the owner may approve', async () => {
   });
   expect(suggested.status).toBe(201);
 
-  expect((await req('POST', `/api/trees/${treeId}/changes/0/approve`)).status).toBe(403);
+  expect((await req('POST', `/api/trees/${treeId}/changes/0/approve`)).status).toBe(401);
   expect((await req('POST', `/api/trees/${treeId}/changes/0/approve`, 'other-token')).status).toBe(403);
   const approved = await req('POST', `/api/trees/${treeId}/changes/0/approve`, 'owner-token');
   expect(approved.status).toBe(200);
@@ -152,6 +204,69 @@ test('anyone may suggest, only the owner may approve', async () => {
   const tree = await req('GET', `/api/trees/${treeId}`, 'owner-token');
   const members = tree.json?.members as Array<Record<string, unknown>>;
   expect(members.find((m) => m.id === personId)?.lastName).toBe('B');
+});
+
+test('the owner edits directly and cannot suggest on their own tree', async () => {
+  const created = await req('POST', '/api/trees', 'owner-token');
+  const treeId = String((created.json as { id: string }).id);
+  const added = await req('POST', `/api/trees/${treeId}/people`, 'owner-token', { firstName: 'Al', lastName: 'A' });
+  const personId = String((added.json as { id: string }).id);
+
+  const ownerSuggest = await req('POST', `/api/trees/${treeId}/changes`, 'owner-token', {
+    type: 'edit',
+    personId,
+    data: { lastName: 'B' },
+  });
+  expect(ownerSuggest.status).toBe(403);
+
+  // A collaborator (and an anonymous viewer with the link) may suggest.
+  const collabSuggest = await req('POST', `/api/trees/${treeId}/changes`, 'other-token', {
+    type: 'edit',
+    personId,
+    data: { lastName: 'B' },
+  });
+  expect(collabSuggest.status).toBe(201);
+  const anonSuggest = await req('POST', `/api/trees/${treeId}/changes`, undefined, {
+    type: 'edit',
+    personId,
+    data: { lastName: 'C' },
+  });
+  expect(anonSuggest.status).toBe(201);
+});
+
+test('a suggested link removal clears the link on approval', async () => {
+  const created = await req('POST', '/api/trees', 'owner-token');
+  const treeId = String((created.json as { id: string }).id);
+  const al = await req('POST', `/api/trees/${treeId}/people`, 'owner-token', { firstName: 'Al', lastName: 'A' });
+  const bo = await req('POST', `/api/trees/${treeId}/people`, 'owner-token', { firstName: 'Bo', lastName: 'B' });
+  const alId = String((al.json as { id: string }).id);
+  const boId = String((bo.json as { id: string }).id);
+  const linked = await req('POST', '/api/relationships', 'owner-token', {
+    treeId,
+    fromId: alId,
+    toId: boId,
+    kind: 'Spouse',
+  });
+  expect(linked.status).toBe(201);
+
+  // A collaborator suggests removing the link: an 'edit' change with an
+  // empty spouseID. The empty value must survive storage and re-read.
+  const suggested = await req('POST', `/api/trees/${treeId}/changes`, undefined, {
+    type: 'edit',
+    personId: alId,
+    data: { spouseID: '' },
+  });
+  expect(suggested.status).toBe(201);
+  const pending = await req('GET', `/api/trees/${treeId}/changes`);
+  const change = (pending.json as Array<Record<string, unknown>>)[0];
+  expect(change?.spouseID).toBe('');
+
+  const approved = await req('POST', `/api/trees/${treeId}/changes/0/approve`, 'owner-token');
+  expect(approved.status).toBe(200);
+  const tree = await req('GET', `/api/trees/${treeId}`, 'owner-token');
+  const members = tree.json?.members as Array<Record<string, unknown>>;
+  expect(members.find((m) => m.id === alId)?.spouseID).toBeUndefined();
+  expect(members.find((m) => m.id === boId)?.spouseID).toBeUndefined();
 });
 
 test('import cannot overwrite someone else’s tree, and pronouns survive import', async () => {

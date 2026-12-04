@@ -3,7 +3,6 @@ import cors from 'cors';
 import {
   authorizeMutation,
   isOwner,
-  PLACEHOLDER_ADMIN_ID,
   resolveCaller,
   type Caller,
   type TokenVerifier,
@@ -12,6 +11,7 @@ import {
   addPerson,
   addTree,
   approveChange,
+  claimTree,
   DEFAULT_TREE_ID,
   deleteRelationship,
   deriveRelationships,
@@ -19,15 +19,20 @@ import {
   getPendingChanges,
   importTrees,
   isPositiveInteger,
+  isUnclaimed,
   parseOhanaImport,
   readXML,
+  registerAdmin,
   rejectChange,
   removeFamily,
   removePerson,
   setRelationship,
   submitChange,
+  summarizeTrees,
+  upsertAdminInPlace,
   writeXML,
   XML_PATH,
+  type AdminRecord,
   type FamilyTree,
   type Person,
   type RelationKind,
@@ -47,18 +52,20 @@ function getTreeId(req: Request<TreeParams>): string {
 // parent2ID) — they are never stored. The payload also carries the tree's
 // owner hash and whether the caller owns this tree, so the frontend can
 // decide what the signed-in user may do.
-function treePayload(tree: FamilyTree, caller?: Caller) {
+function treePayload(tree: FamilyTree, caller?: Caller, admins?: AdminRecord[]) {
   return {
     members: tree.people,
     relationships: deriveRelationships(tree),
     adminUserId: tree.adminUserId,
     isOwner: caller ? isOwner(tree, caller) : false,
+    claimed: !isUnclaimed(tree),
+    adminName: admins?.find((a) => a.id === tree.adminUserId)?.name,
   };
 }
 
 const RELATION_KINDS: RelationKind[] = ['Parent', 'Child', 'Spouse'];
 
-const PLACEHOLDER_CALLER: Caller = { adminId: PLACEHOLDER_ADMIN_ID, authenticated: false };
+const ANONYMOUS_CALLER: Caller = { adminId: null, authenticated: false };
 
 export function createApp(
   filePath = XML_PATH,
@@ -71,17 +78,34 @@ export function createApp(
 
   if (!process.env.GOOGLE_CLIENT_ID && !options?.verifyIdToken) {
     console.warn(
-      '[ohana-auth] GOOGLE_CLIENT_ID is not set: ID tokens cannot be verified, so every caller is treated as placeholder-user and ownership is not enforced. Set GOOGLE_CLIENT_ID (same value as VITE_GOOGLE_CLIENT_ID) to enforce ownership.',
+      '[ohana-auth] GOOGLE_CLIENT_ID is not set: ID tokens cannot be verified, so admin actions will fail with 503. Set GOOGLE_CLIENT_ID (same value as VITE_GOOGLE_CLIENT_ID) to enable sign-in.',
     );
   }
 
   // Reads are public (anyone with the link may view and suggest); a bad
-  // token never blocks a read, it just reads as the placeholder.
+  // token never blocks a read, it just reads as anonymous.
   async function callerForRead(req: Request): Promise<Caller> {
     try {
       return await resolveCaller(req, options?.verifyIdToken);
     } catch {
-      return PLACEHOLDER_CALLER;
+      return ANONYMOUS_CALLER;
+    }
+  }
+
+  // Admin-only routes: no verified sign-in, no entry. resolveCaller throws
+  // 401 for a bad token and 503 when tokens cannot be verified at all; the
+  // error middleware below maps those codes to statuses.
+  async function requireAuth(req: Request, res: Response, next: NextFunction) {
+    try {
+      const caller = await resolveCaller(req, options?.verifyIdToken);
+      if (!caller.authenticated || caller.adminId === null) {
+        res.status(401).json({ error: 'Sign in with Google to do that.' });
+        return;
+      }
+      res.locals.caller = caller;
+      next();
+    } catch (err) {
+      next(err);
     }
   }
 
@@ -95,24 +119,33 @@ export function createApp(
   }
 
   // Guards every mutation: only the tree's owner may change it. An
-  // unclaimed tree (adminUserId 'placeholder-user') is claimed by the first
-  // signed-in caller who acts on it; a caller who never signed in may
-  // mutate an unclaimed tree (dev mode) but never a claimed one. A mutation
-  // on a tree that does not exist yet creates it, owned by the caller when
-  // they are signed in.
+  // unclaimed tree is claimed by the first signed-in caller who acts on it;
+  // a caller who never signed in gets a 401. A mutation on a tree that does
+  // not exist yet creates it, owned by the caller.
   async function requireTreeOwner(req: Request, res: Response, next: NextFunction) {
     try {
       const caller = await resolveCaller(req, options?.verifyIdToken);
+      if (!caller.authenticated || caller.adminId === null) {
+        res.status(401).json({ error: 'Sign in with Google to do that.' });
+        return;
+      }
       const treeId = treeIdFromRequest(req);
       const data = await readXML(filePath);
       let tree = data.families.tree.find((t) => t.id === treeId);
       if (!tree) {
         tree = {
           id: treeId,
-          adminUserId: caller.authenticated ? caller.adminId : PLACEHOLDER_ADMIN_ID,
+          adminUserId: caller.adminId,
           people: [],
         };
         data.families.tree.push(tree);
+        upsertAdminInPlace(data, {
+          id: caller.adminId,
+          provider: 'google',
+          email: caller.email,
+          name: caller.name,
+          firstSeen: new Date().toISOString(),
+        });
         await writeXML(data, filePath);
       } else {
         const decision = authorizeMutation(tree, caller);
@@ -121,6 +154,13 @@ export function createApp(
           return;
         }
         if (decision.claimed) {
+          upsertAdminInPlace(data, {
+            id: caller.adminId,
+            provider: 'google',
+            email: caller.email,
+            name: caller.name,
+            firstSeen: new Date().toISOString(),
+          });
           await writeXML(data, filePath);
         }
       }
@@ -132,15 +172,34 @@ export function createApp(
     }
   }
 
+  // Who is signed in, if anyone. Used by the frontend to decide whether
+  // to show the sign-in page or the editor.
+  app.get("/api/me", async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const caller = await callerForRead(req);
+      res.json({
+        authenticated: caller.authenticated,
+        adminId: caller.adminId,
+        email: caller.email ?? null,
+        name: caller.name ?? null,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // --------------------------------------------------------------------------
   // Trees
   // --------------------------------------------------------------------------
 
-  app.post("/api/trees", async (req: Request, res: Response, next: NextFunction) => {
+  app.post("/api/trees", requireAuth, async (req: Request, res: Response, next: NextFunction) => {
     try {
       // The creator owns the tree from the first moment.
-      const caller = await resolveCaller(req, options?.verifyIdToken);
-      const tree = await addTree(caller.adminId, filePath);
+      const caller = res.locals.caller as Caller;
+      const tree = await addTree(caller.adminId as string, filePath, {
+        email: caller.email,
+        name: caller.name,
+      });
       res.status(201).json(tree);
     } catch (err) {
       next(err);
@@ -151,22 +210,48 @@ export function createApp(
   // suggestions are waiting, and whether the caller owns it. No member data
   // leaves here — the tree manager only needs the counts. One admin can own
   // many trees; there is no per-admin limit (see xmlTools.addTree).
-  app.get("/api/trees", async (req: Request, res: Response, next: NextFunction) => {
+  app.get("/api/trees", requireAuth, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const xmlData = await readXML(filePath);
-      const caller = await callerForRead(req);
-      res.json(
-        xmlData.families.tree.map((t) => ({
-          id: t.id,
-          memberCount: t.people.length,
-          pendingCount: t.pendingChanges?.length ?? 0,
-          isOwner: isOwner(t, caller),
-        })),
-      );
+      const caller = res.locals.caller as Caller;
+      res.json(summarizeTrees(xmlData, caller.adminId));
     } catch (err) {
       next(err);
     }
   });
+
+  // Claim a legacy unclaimed tree for the signed-in admin. 404 when the
+  // tree does not exist, 409 when another admin already owns it — a claim
+  // never takes a tree away from its owner.
+  app.post(
+    "/api/trees/:treeId/claim",
+    requireAuth,
+    async (req: Request<TreeParams>, res: Response, next: NextFunction) => {
+      try {
+        const caller = res.locals.caller as Caller;
+        const result = await claimTree(getTreeId(req), caller.adminId as string, filePath, {
+          email: caller.email,
+          name: caller.name,
+        });
+        if (result === null) {
+          res.status(404).json({ error: 'Family tree not found' });
+          return;
+        }
+        if ('alreadyOwned' in result) {
+          res.status(409).json({ error: 'This tree is already owned by another administrator.' });
+          return;
+        }
+        res.json({
+          id: result.id,
+          adminUserId: result.adminUserId,
+          isOwner: true,
+          claimed: true,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   // One-tree payload used by FamilyTreeView's fetchFamilyDatabaseData().
   app.get(
@@ -179,7 +264,7 @@ export function createApp(
           res.status(404).json({ error: "Family tree not found" });
           return;
         }
-        res.json(treePayload(tree, await callerForRead(req)));
+        res.json(treePayload(tree, await callerForRead(req), xmlData.families.admins));
       } catch (err) {
         next(err);
       }
@@ -196,7 +281,7 @@ export function createApp(
         res.status(404).json({ error: "Family tree not found" });
         return;
       }
-      res.json(treePayload(tree, await callerForRead(req)));
+      res.json(treePayload(tree, await callerForRead(req), xmlData.families.admins));
     } catch (err) {
       next(err);
     }
@@ -278,21 +363,30 @@ export function createApp(
         return;
       }
       const caller = await resolveCaller(req, options?.verifyIdToken);
+      if (!caller.authenticated || caller.adminId === null) {
+        res.status(401).json({ error: 'Sign in with Google to do that.' });
+        return;
+      }
       const incoming = parseOhanaImport(xmlText);
       const current = await readXML(filePath);
       for (const tree of incoming) {
         const existing = current.families.tree.find((t) => t.id === tree.id);
-        if (existing && existing.adminUserId !== PLACEHOLDER_ADMIN_ID && !isOwner(existing, caller)) {
+        if (existing && !isUnclaimed(existing) && !isOwner(existing, caller)) {
           res.status(403).json({ error: `Tree ${tree.id} is owned by someone else and cannot be overwritten by this import.` });
           return;
         }
         // An unclaimed imported tree is claimed by the signed-in importer.
-        if (tree.adminUserId === PLACEHOLDER_ADMIN_ID && caller.authenticated) {
+        if (isUnclaimed(tree)) {
           tree.adminUserId = caller.adminId;
         }
       }
       const imported = await importTrees(incoming, filePath);
-      res.status(200).json(treePayload(imported[0], caller));
+      await registerAdmin(
+        { id: caller.adminId, provider: 'google', email: caller.email, name: caller.name },
+        filePath,
+      );
+      const after = await readXML(filePath);
+      res.status(200).json(treePayload(imported[0], caller, after.families.admins));
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Refusing to write invalid Ohana XML')) {
         res.status(400).json({ error: err.message });
@@ -349,6 +443,17 @@ export function createApp(
         }
         if (personId !== undefined && !isPositiveInteger(String(personId))) {
           res.status(400).json({ error: "personId must be a positive integer." });
+          return;
+        }
+
+        const caller = await callerForRead(req);
+        // The tree's owner edits directly and never suggests: a suggestion
+        // from the owner would sit in their own review queue. Only
+        // collaborators (and anonymous viewers with the link) may suggest.
+        const xmlData = await readXML(filePath);
+        const target = xmlData.families.tree.find((t) => t.id === getTreeId(req));
+        if (target && isOwner(target, caller)) {
+          res.status(403).json({ error: 'As the owner of this tree you edit it directly instead of suggesting changes.' });
           return;
         }
 
@@ -529,6 +634,10 @@ export function createApp(
     try {
       // The tree id is the route param here, so ownership is checked inline.
       const caller = await resolveCaller(req, options?.verifyIdToken);
+      if (!caller.authenticated || caller.adminId === null) {
+        res.status(401).json({ error: 'Sign in with Google to do that.' });
+        return;
+      }
       const data = await readXML(filePath);
       const tree = data.families.tree.find((t) => t.id === req.params.id);
       if (!tree) {
@@ -555,11 +664,16 @@ export function createApp(
   });
 
   // Preserved centralized error middleware. An invalid/expired token is a
-  // 401 (sign in again); everything else stays a 500.
+  // 401 (sign in again); a token that cannot be verified at all is a 503;
+  // everything else stays a 500.
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     const message = err instanceof Error ? err.message : 'Internal server error';
     if ((err as NodeJS.ErrnoException).code === 'UNAUTHORIZED') {
       res.status(401).json({ error: message });
+      return;
+    }
+    if ((err as NodeJS.ErrnoException).code === 'AUTH_NOT_CONFIGURED') {
+      res.status(503).json({ error: message });
       return;
     }
     res.status(500).json({ error: message });

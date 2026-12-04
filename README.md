@@ -25,6 +25,32 @@ You will need to ensure that you have a ```.env``` file in the same directory as
 
 You will need to ensure that ```npm``` and ```node``` are installed.
 
+### Admin sign-in and My Trees
+
+Ohana identifies tree administrators through Google sign-in. The backend
+verifies the Google ID token and stores a hash of the Google user id as
+the tree's owner in `backend/Ohana.xml` (in the `<admins>` registry and
+each tree's `adminUserId`); the raw Google id is never stored. One admin
+can own many trees, listed under **My Trees** (`/trees`, or "Open an
+Existing Tree" on the landing page). Trees created before OAuth are
+unclaimed and can be claimed from My Trees by the first signed-in admin.
+
+- `GOOGLE_CLIENT_ID` (backend) and `VITE_GOOGLE_CLIENT_ID` (frontend)
+  must be the same value — see `.env.example`. Without the backend
+  value, admin actions fail instead of silently treating the caller as
+  an admin.
+- Admin pages (the editor, My Trees) require sign-in and show a
+  sign-in page when nobody is signed in. Shared tree links
+  (`/tree/:treeId`) stay public: anyone with the link can view the tree
+  and suggest changes.
+- The tree's owner edits it directly and cannot suggest changes on
+  their own tree; suggestions are for collaborators only.
+
+After changing the server code, rebuild and restart it (`npm run
+dev:api` rebuilds the backend from `backend/` and serves it on
+`http://localhost:3000`) — the frontend talks to that server, so a
+stale server build will keep answering with the old routes.
+
 Ensure that your network has exposed port ```8080``` from your computer, and has a valid SSL certificate, if you would like the Ohana App to be used by others.
 
 ### Hosting with the Docker Container

@@ -16,31 +16,55 @@ import type { FamilyTree } from './xmlTools.js';
 // Flow: the frontend sends the Google ID token as `Authorization: Bearer
 // <token>` (see src/auth.ts). The backend verifies the token against
 // Google (signature, audience = GOOGLE_CLIENT_ID, expiry) and hashes the
-// `sub`. Unverified tokens are rejected with 401.
+// `sub`.
 //
-// GOOGLE_CLIENT_ID must be set for verification (same value as the
-// frontend's VITE_GOOGLE_CLIENT_ID; in Docker it comes from .env). Without
-// it the server cannot verify anyone, so it runs in dev mode: every caller
-// is the placeholder, mutations are allowed, and nothing is claimed. A
-// warning is logged at startup so this is never silent in production.
+// There is no placeholder admin. A caller who never signed in is anonymous
+// (adminId null) and may read public trees and suggest changes, but may not
+// mutate anything. A token that cannot be verified is a 401. A token that
+// arrives when GOOGLE_CLIENT_ID is not configured is a 503 — the server
+// refuses to guess who the caller is instead of silently treating them as
+// an admin. Set GOOGLE_CLIENT_ID to the same value as the frontend's
+// VITE_GOOGLE_CLIENT_ID to enable sign-in.
 // ============================================================================
 
 export interface Caller {
-  /** The admin id to compare against a tree's adminUserId. */
-  adminId: string;
+  /** The admin id to compare against a tree's adminUserId; null when anonymous. */
+  adminId: string | null;
   /** True when this caller proved who they are with a verified token. */
   authenticated: boolean;
   sub?: string;
   email?: string;
+  name?: string;
 }
 
+/** Legacy marker for a tree nobody has claimed yet. Never an identity. */
 export const PLACEHOLDER_ADMIN_ID = 'placeholder-user';
 
 export function hashAdminId(sub: string): string {
   return createHash('sha256').update(`ohana-admin:${sub}`).digest('hex');
 }
 
-export type TokenVerifier = (token: string) => Promise<{ sub: string; email?: string }>;
+export interface VerifiedToken {
+  sub: string;
+  email?: string;
+  name?: string;
+}
+
+export type TokenVerifier = (token: string) => Promise<VerifiedToken>;
+
+export function unauthorizedError(): Error {
+  const error = new Error('Invalid or expired sign-in token. Sign in again.');
+  (error as NodeJS.ErrnoException).code = 'UNAUTHORIZED';
+  return error;
+}
+
+export function authNotConfiguredError(): Error {
+  const error = new Error(
+    'GOOGLE_CLIENT_ID is not configured, so ID tokens cannot be verified. Set it to the same value as the frontend VITE_GOOGLE_CLIENT_ID.',
+  );
+  (error as NodeJS.ErrnoException).code = 'AUTH_NOT_CONFIGURED';
+  return error;
+}
 
 let defaultClient: OAuth2Client | null = null;
 
@@ -48,7 +72,7 @@ export function createDefaultVerifier(): TokenVerifier {
   const clientId = process.env.GOOGLE_CLIENT_ID;
   if (!clientId) {
     return async () => {
-      throw new Error('GOOGLE_CLIENT_ID is not configured, so ID tokens cannot be verified.');
+      throw authNotConfiguredError();
     };
   }
   defaultClient ??= new OAuth2Client(clientId);
@@ -59,7 +83,7 @@ export function createDefaultVerifier(): TokenVerifier {
     if (!payload?.sub) {
       throw new Error('ID token has no subject.');
     }
-    return { sub: payload.sub, email: payload.email };
+    return { sub: payload.sub, email: payload.email, name: payload.name };
   };
 }
 
@@ -70,66 +94,61 @@ export async function resolveCaller(
   const header = req.header('authorization') ?? '';
   const match = /^Bearer\s+(.+)$/.exec(header);
   if (!match) {
-    return { adminId: PLACEHOLDER_ADMIN_ID, authenticated: false };
+    return { adminId: null, authenticated: false };
   }
   const token = match[1].trim();
-  const unauthorizedError = (): Error => {
-    const error = new Error('Invalid or expired sign-in token. Sign in again.');
-    (error as NodeJS.ErrnoException).code = 'UNAUTHORIZED';
-    return error;
-  };
   // An explicitly provided verifier (tests) is always used.
   if (verify) {
     try {
-      const { sub, email } = await verify(token);
-      return { adminId: hashAdminId(sub), authenticated: true, sub, email };
+      const { sub, email, name } = await verify(token);
+      return { adminId: hashAdminId(sub), authenticated: true, sub, email, name };
     } catch {
       throw unauthorizedError();
     }
   }
   if (!process.env.GOOGLE_CLIENT_ID) {
-    // Dev mode (see above): no verifier is configured, so a token cannot
-    // be trusted. Treat the caller as the placeholder and say so.
-    console.warn(
-      '[ohana-auth] GOOGLE_CLIENT_ID is not set; ignoring the Authorization header and treating the caller as placeholder-user.',
-    );
-    return { adminId: PLACEHOLDER_ADMIN_ID, authenticated: false };
+    // A token arrived but there is no way to verify it. Refuse, loudly.
+    throw authNotConfiguredError();
   }
   try {
-    const { sub, email } = await createDefaultVerifier()(token);
-    return { adminId: hashAdminId(sub), authenticated: true, sub, email };
-  } catch {
+    const { sub, email, name } = await createDefaultVerifier()(token);
+    return { adminId: hashAdminId(sub), authenticated: true, sub, email, name };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'AUTH_NOT_CONFIGURED') throw err;
     throw unauthorizedError();
   }
 }
 
-/** True when this caller owns the tree. */
+/** True when this caller owns the tree. Anonymous callers own nothing. */
 export function isOwner(tree: FamilyTree, caller: Caller): boolean {
-  return caller.authenticated && tree.adminUserId === caller.adminId;
+  return caller.authenticated && caller.adminId !== null && tree.adminUserId === caller.adminId;
 }
 
 /**
  * Decides a mutation on a tree. An unclaimed tree (adminUserId
  * 'placeholder-user') is claimed by the first signed-in caller who acts on
- * it; after that only the owner may mutate it. A caller who never signed
- * in may mutate an unclaimed tree (dev mode) but never a claimed one.
+ * it; after that only the owner may mutate it. A caller who never signed in
+ * may not mutate anything.
  */
 export function authorizeMutation(
   tree: FamilyTree,
   caller: Caller,
 ): { allowed: true; claimed: boolean } | { allowed: false; reason: string } {
-  if (tree.adminUserId === PLACEHOLDER_ADMIN_ID) {
-    if (caller.authenticated) {
+  if (tree.adminUserId === PLACEHOLDER_ADMIN_ID || !tree.adminUserId) {
+    if (caller.authenticated && caller.adminId !== null) {
       tree.adminUserId = caller.adminId;
       return { allowed: true, claimed: true };
     }
-    return { allowed: true, claimed: false };
+    return {
+      allowed: false,
+      reason: 'Sign in with Google to do that.',
+    };
   }
   if (isOwner(tree, caller)) {
     return { allowed: true, claimed: false };
   }
   return {
     allowed: false,
-    reason: 'Only the tree\u2019s owner can do that. Sign in with the Google account that owns this tree.',
+    reason: 'Only the tree’s owner can do that. Sign in with the Google account that owns this tree.',
   };
 }

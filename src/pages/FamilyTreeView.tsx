@@ -21,7 +21,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faChild, faGenderless, faHeart, faMars, faVenus, type IconDefinition } from '@fortawesome/free-solid-svg-icons';
 
 import { deleteRelationshipFromDatabase, fetchFamilyDatabaseData, fetchPendingChanges } from '../api';
-import { submitLinkSuggestion } from '../services/suggestionService';
+import { submitDeleteLinkSuggestion, submitLinkSuggestion } from '../services/suggestionService';
 import { describeChangeDiff, type ChangeDiff } from '../utils/suggestionDiff';
 import { GenealogyEdge } from '../components/GenealogyEdge';
 import { GenealogyLegend } from '../components/GenealogyLegend';
@@ -546,6 +546,29 @@ export const FamilyTreeView: React.FC<FamilyTreeViewProps> = ({
     }
   }
 
+  // A collaborator never deletes a relationship directly: removing a link
+  // goes to the owner as a suggestion (an 'edit' change clearing the ID
+  // field the link lives on), exactly like suggesting a new link.
+  async function handleSuggestDeleteRelationship() {
+    if (!contextMenu || !treeId) return;
+    const edge = edges.find((e) => e.id === contextMenu.edgeId);
+    const relationship = (edge?.data as GenealogyEdgeData | undefined)?.relationship;
+    setContextMenu(null);
+    if (!relationship) return;
+    try {
+      await submitDeleteLinkSuggestion(
+        treeId,
+        relationship.fromId,
+        relationship.toId,
+        relationship.kind,
+        loadedMembers,
+      );
+      setLinkMessage('Link removal suggested for admin review.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not suggest removing the relationship.');
+    }
+  }
+
   // Collaborator link suggestion: two picked people plus a kind becomes one
   // 'edit' suggestion on the person whose ID field the link lives on (a
   // parent link sets the child's parent1ID/parent2ID, a spouse link sets
@@ -596,6 +619,27 @@ export const FamilyTreeView: React.FC<FamilyTreeViewProps> = ({
 
   return (
     <div style={{ width: '100%' }}>
+      {/* The tree looks different depending on who is looking at it. The
+          admin's view edits the tree directly; a collaborator's view only
+          ever suggests — every change they make waits for the owner to
+          review it. The banner says which side of that line you are on. */}
+      <div
+        role="note"
+        data-testid={isOwner ? 'admin-view-banner' : 'collaborator-view-banner'}
+        style={{
+          marginBottom: 12,
+          padding: '10px 14px',
+          borderRadius: 8,
+          fontSize: 13,
+          backgroundColor: isOwner ? '#f0fdf4' : '#eff6ff',
+          border: `1px solid ${isOwner ? '#bbf7d0' : '#bfdbfe'}`,
+          color: isOwner ? '#166534' : '#1e40af',
+        }}
+      >
+        {isOwner
+          ? 'Admin view — changes you make here apply immediately.'
+          : 'Collaborator view — your changes are suggestions for the tree’s owner to review.'}
+      </div>
       <div style={{ marginBottom: 12 }}>
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
           {showSuggestAdd && treeId && (
@@ -827,8 +871,8 @@ export const FamilyTreeView: React.FC<FamilyTreeViewProps> = ({
             </div>
             <button
               type="button"
-              data-testid="delete-relation-button"
-              onClick={() => void handleDeleteRelationship()}
+              data-testid={isOwner ? 'delete-relation-button' : 'suggest-delete-relation-button'}
+              onClick={() => void (isOwner ? handleDeleteRelationship() : handleSuggestDeleteRelationship())}
               style={{
                 display: 'block',
                 width: '100%',
@@ -842,7 +886,7 @@ export const FamilyTreeView: React.FC<FamilyTreeViewProps> = ({
                 borderRadius: 6,
               }}
             >
-              Delete relationship
+              {isOwner ? 'Delete relationship' : 'Suggest removing this relationship'}
             </button>
           </div>
         )}

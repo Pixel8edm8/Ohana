@@ -6,6 +6,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faArrowRight, faHouse, faPlus, faXmark } from "@fortawesome/free-solid-svg-icons";
 import InputUI from "./pages/InputUI"; // adjust path if needed
 import CollaboratorView from "./pages/CollaboratorView";
+import MyTrees from "./pages/MyTrees";
 import "./styles/style.css";
 
 const runtimeClientId = window.__ENV__?.VITE_GOOGLE_CLIENT_ID;
@@ -234,6 +235,8 @@ function AppRoutes() {
       />
       {/* TODO: Fix this later so that we can give links for different trees. */}
       <Route path="/input" element={<InputUI />} />
+      <Route path="/trees" element={<MyTrees />} />
+      <Route path="/my-trees" element={<MyTrees />} />
       <Route
         path="/tree/:treeId"
         element={<CollaboratorView />}
