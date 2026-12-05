@@ -13,12 +13,19 @@ services:
     volumes:
       - ./backend/Ohana.xml:/app/backend/Ohana.xml
     environment:
-      - NODE_ENV=production
+      # Production by default. For e2e test mode (Selenium) under Docker,
+      # set OHANA_API_NODE_ENV=development in .env alongside the two
+      # e2e tokens — the backend refuses the test token in production,
+      # and without this the token never reaches the container at all.
+      - NODE_ENV=${OHANA_API_NODE_ENV:-production}
       - OHANA_XML_PATH=/app/backend/Ohana.xml
       # Same Google client id as the frontend's VITE_GOOGLE_CLIENT_ID
       # (from .env); the API verifies ID tokens against it to decide who
       # owns each tree. Unset = admin actions fail with 503.
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
+      # E2E test mode token (see .env.example). Empty unless set in .env;
+      # only honoured when NODE_ENV is not production.
+      - OHANA_E2E_TEST_TOKEN=${OHANA_E2E_TEST_TOKEN:-}
     restart: unless-stopped
     # /api/me answers anonymously, so it doubles as the health probe:
     # ohana-dev waits for this before starting (Ahmed's service_healthy
