@@ -7,6 +7,7 @@
 import 'dotenv/config';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
+import rateLimit from 'express-rate-limit';
 import {
   authorizeMutation,
   e2eTestModeEnabled,
@@ -81,6 +82,19 @@ export function createApp(
 ): Express {
   const app = express();
   app.use(cors());
+  // Every route below does authorization work (token verification, owner
+  // checks), so cap request volume per IP. The limit is generous — this
+  // is a small family-tree app, not a public API — it exists to blunt
+  // credential/token guessing and runaway clients, not to throttle
+  // normal use (including the suggestion polling).
+  app.use(
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      limit: 1000,
+      standardHeaders: true,
+      legacyHeaders: false,
+    }),
+  );
   app.use(express.json());
   app.use(express.text({ type: "application/xml" }));
 

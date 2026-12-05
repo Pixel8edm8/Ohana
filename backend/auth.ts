@@ -128,11 +128,15 @@ export async function resolveCaller(
   verify?: TokenVerifier,
 ): Promise<Caller> {
   const header = req.header('authorization') ?? '';
-  const match = /^Bearer\s+(.+)$/.exec(header);
-  if (!match) {
+  // Plain string ops, not a regex: /^Bearer\s+(.+)$/ backtracks
+  // polynomially on a header full of spaces (CodeQL js/polynomial-redos).
+  if (!header.startsWith('Bearer ')) {
     return { adminId: null, authenticated: false };
   }
-  const token = match[1].trim();
+  const token = header.slice('Bearer '.length).trim();
+  if (!token) {
+    return { adminId: null, authenticated: false };
+  }
   // E2E test mode (see above): the configured test token is the test
   // admin, no Google verification involved. Checked before everything
   // else so test runs work even with no GOOGLE_CLIENT_ID configured.
