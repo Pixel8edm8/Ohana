@@ -9,6 +9,7 @@ import express, { type Express, type NextFunction, type Request, type Response }
 import cors from 'cors';
 import {
   authorizeMutation,
+  e2eTestModeEnabled,
   isOwner,
   resolveCaller,
   type Caller,
@@ -86,6 +87,16 @@ export function createApp(
   if (!process.env.GOOGLE_CLIENT_ID && !options?.verifyIdToken) {
     console.warn(
       '[ohana-auth] GOOGLE_CLIENT_ID is not set: ID tokens cannot be verified, so admin actions will fail with 503. Set GOOGLE_CLIENT_ID (same value as VITE_GOOGLE_CLIENT_ID) to enable sign-in.',
+    );
+  }
+
+  if (e2eTestModeEnabled()) {
+    console.warn(
+      '[ohana-auth] E2E TEST MODE IS ON: whoever presents OHANA_E2E_TEST_TOKEN is an admin without Google sign-in. Never run a deployed server like this.',
+    );
+  } else if (process.env.OHANA_E2E_TEST_TOKEN && process.env.NODE_ENV === 'production') {
+    console.warn(
+      '[ohana-auth] OHANA_E2E_TEST_TOKEN is set but ignored: e2e test mode never runs in production.',
     );
   }
 

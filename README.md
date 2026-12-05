@@ -53,6 +53,28 @@ stale server build will keep answering with the old routes.
 
 Ensure that your network has exposed port ```8080``` from your computer, and has a valid SSL certificate, if you would like the Ohana App to be used by others.
 
+### E2E test mode (Selenium)
+
+Google sign-in cannot be automated — Google blocks it as bot traffic — so
+end-to-end tests get a login bypass. Set both of these in `.env` to the
+same made-up secret:
+
+```
+OHANA_E2E_TEST_TOKEN=pick-a-secret
+VITE_E2E_TEST_TOKEN=pick-a-secret
+```
+
+Restart the API and the frontend. The app is then signed in as a test
+admin ("E2E Test Admin") from the first page load, with no Google
+involved, and Selenium can drive the admin pages directly. Trees created
+in this mode belong to the test admin, not to you.
+
+This is a deliberate backdoor, so it is fenced: the backend only honours
+the token when `OHANA_E2E_TEST_TOKEN` is set in its environment and
+`NODE_ENV` is not `production`, and it prints a loud warning at startup
+while the mode is on. Leave both variables unset for normal use, and
+never set them on a deployed server.
+
 ### Hosting with the Docker Container
 
 We highly suggest that you use the official docker container to host your own Ohana server.

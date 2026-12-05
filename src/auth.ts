@@ -4,6 +4,22 @@
 // browser except inside the token itself, and never reaches Ohana.xml.
 const TOKEN_KEY = 'ohana-google-id-token';
 
+// E2E test mode (Selenium): Google sign-in cannot be automated, so when
+// VITE_E2E_TEST_TOKEN is set the app skips Google entirely — every API
+// call carries the test token and the profile is a fake test admin, so a
+// test run is signed in from the first page load. The backend only
+// honours the token when OHANA_E2E_TEST_TOKEN holds the same value and
+// NODE_ENV is not production (see backend/auth.ts), so setting this on a
+// deployed frontend alone buys nothing but 401s.
+export function e2eTestToken(): string | null {
+  const token = import.meta.env?.VITE_E2E_TEST_TOKEN as string | undefined;
+  return token ? token : null;
+}
+
+export function e2eTestModeEnabled(): boolean {
+  return e2eTestToken() !== null;
+}
+
 export function setIdToken(token: string): void {
   try {
     sessionStorage.setItem(TOKEN_KEY, token);
@@ -21,6 +37,9 @@ export function clearIdToken(): void {
 }
 
 export function getIdToken(): string | null {
+  // E2E test mode: the test token rides on every call, no sign-in needed.
+  const testToken = e2eTestToken();
+  if (testToken) return testToken;
   try {
     return sessionStorage.getItem(TOKEN_KEY);
   } catch {
@@ -49,6 +68,11 @@ export interface GoogleProfile {
 // The backend re-verifies the signature, so a token edited here buys
 // nothing: this only ever picks which avatar to show.
 export function getProfile(): GoogleProfile | null {
+  // E2E test mode: a fake profile so the admin pages open without Google.
+  // No exp, so isTokenExpired never sends a test run back to sign-in.
+  if (e2eTestModeEnabled()) {
+    return { sub: 'ohana-e2e-test-admin', name: 'E2E Test Admin', email: 'e2e@ohana.test' };
+  }
   const token = getIdToken();
   if (!token) return null;
   try {

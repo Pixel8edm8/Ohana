@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Request } from 'express';
 import { OAuth2Client } from 'google-auth-library';
 import type { FamilyTree } from './xmlTools.js';
@@ -39,6 +39,42 @@ export interface Caller {
 
 /** Legacy marker for a tree nobody has claimed yet. Never an identity. */
 export const PLACEHOLDER_ADMIN_ID = 'placeholder-user';
+
+// ============================================================================
+// E2E test mode: a login bypass for Selenium, off unless asked for
+// ============================================================================
+//
+// Google sign-in cannot be automated (Google blocks it as bot traffic),
+// so end-to-end tests need another way in. When OHANA_E2E_TEST_TOKEN is
+// set in the server's environment, a caller presenting that exact token
+// is the test admin — a fixed identity, never a real person's. The
+// frontend sends it when VITE_E2E_TEST_TOKEN holds the same value (see
+// src/auth.ts), so a Selenium run is signed in from the first page load.
+//
+// This is a deliberate backdoor, so it is fenced: the token only works
+// when configured in the environment AND NODE_ENV is not 'production'.
+// With the token unset, it is just an invalid token and gets a 401 like
+// any other. Never set OHANA_E2E_TEST_TOKEN on a deployed server.
+export const E2E_TEST_SUB = 'ohana-e2e-test-admin';
+export const E2E_TEST_NAME = 'E2E Test Admin';
+
+export function e2eTestToken(): string | null {
+  const token = process.env.OHANA_E2E_TEST_TOKEN;
+  if (!token || process.env.NODE_ENV === 'production') return null;
+  return token;
+}
+
+export function e2eTestModeEnabled(): boolean {
+  return e2eTestToken() !== null;
+}
+
+function isE2eTestToken(token: string): boolean {
+  const expected = e2eTestToken();
+  if (expected === null) return false;
+  const a = Buffer.from(token);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 export function hashAdminId(sub: string): string {
   return createHash('sha256').update(`ohana-admin:${sub}`).digest('hex');
@@ -97,6 +133,12 @@ export async function resolveCaller(
     return { adminId: null, authenticated: false };
   }
   const token = match[1].trim();
+  // E2E test mode (see above): the configured test token is the test
+  // admin, no Google verification involved. Checked before everything
+  // else so test runs work even with no GOOGLE_CLIENT_ID configured.
+  if (isE2eTestToken(token)) {
+    return { adminId: hashAdminId(E2E_TEST_SUB), authenticated: true, sub: E2E_TEST_SUB, name: E2E_TEST_NAME };
+  }
   // An explicitly provided verifier (tests) is always used.
   if (verify) {
     try {

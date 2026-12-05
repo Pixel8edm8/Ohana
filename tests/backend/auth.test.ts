@@ -285,3 +285,88 @@ test('import cannot overwrite someone else’s tree, and pronouns survive import
   const overwrite = await req('POST', '/api/trees/import', 'other-token', doc, 'application/xml');
   expect(overwrite.status).toBe(403);
 });
+
+// E2E test mode: the Selenium login bypass. These tests run the real
+// auth path — no injected verifier, no Google client id — exactly what
+// a Selenium run talks to. The mode is off unless OHANA_E2E_TEST_TOKEN
+// is set, and never runs in production.
+describe('e2e test mode', () => {
+  let e2eBase: string;
+  let e2eServer: ReturnType<Express['listen']>;
+  let e2eDir: string;
+  const saved = {
+    token: process.env.OHANA_E2E_TEST_TOKEN,
+    nodeEnv: process.env.NODE_ENV,
+    clientId: process.env.GOOGLE_CLIENT_ID,
+  };
+
+  beforeAll(async () => {
+    e2eDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ohana-e2e-test-'));
+    delete process.env.GOOGLE_CLIENT_ID;
+    const e2eApp = createApp(path.join(e2eDir, 'Ohana.xml'));
+    e2eServer = e2eApp.listen(0);
+    await new Promise<void>((resolve) => e2eServer.on('listening', resolve));
+    const { port } = e2eServer.address() as AddressInfo;
+    e2eBase = `http://127.0.0.1:${port}`;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => e2eServer.close(() => resolve()));
+    fs.rmSync(e2eDir, { recursive: true, force: true });
+    const restore = (key: string, value: string | undefined) => {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    };
+    restore('OHANA_E2E_TEST_TOKEN', saved.token);
+    restore('NODE_ENV', saved.nodeEnv);
+    restore('GOOGLE_CLIENT_ID', saved.clientId);
+  });
+
+  async function e2eReq(method: string, url: string, token?: string) {
+    const res = await fetch(`${e2eBase}${url}`, {
+      method,
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+    const text = await res.text();
+    let json: unknown = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      // Plain-text error body.
+    }
+    return { status: res.status, json: json as Record<string, unknown> | null };
+  }
+
+  test('the test token is the test admin when the mode is on', async () => {
+    process.env.OHANA_E2E_TEST_TOKEN = 'e2e-secret';
+    delete process.env.NODE_ENV;
+    const me = await e2eReq('GET', '/api/me', 'e2e-secret');
+    expect(me.status).toBe(200);
+    expect(me.json?.authenticated).toBe(true);
+    expect(me.json?.adminId).toBe(hashAdminId('ohana-e2e-test-admin'));
+    expect(me.json?.name).toBe('E2E Test Admin');
+    const created = await e2eReq('POST', '/api/trees', 'e2e-secret');
+    expect(created.status).toBe(201);
+  });
+
+  test('the test token buys nothing when the mode is off', async () => {
+    delete process.env.OHANA_E2E_TEST_TOKEN;
+    delete process.env.NODE_ENV;
+    const created = await e2eReq('POST', '/api/trees', 'e2e-secret');
+    expect(created.status).toBe(503);
+  });
+
+  test('the mode never runs in production', async () => {
+    process.env.OHANA_E2E_TEST_TOKEN = 'e2e-secret';
+    process.env.NODE_ENV = 'production';
+    const created = await e2eReq('POST', '/api/trees', 'e2e-secret');
+    expect(created.status).toBe(503);
+  });
+
+  test('a wrong token is still rejected when the mode is on', async () => {
+    process.env.OHANA_E2E_TEST_TOKEN = 'e2e-secret';
+    delete process.env.NODE_ENV;
+    const created = await e2eReq('POST', '/api/trees', 'not-the-secret');
+    expect(created.status).toBe(503);
+  });
+});
