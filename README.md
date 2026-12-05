@@ -69,6 +69,17 @@ admin ("E2E Test Admin") from the first page load, with no Google
 involved, and Selenium can drive the admin pages directly. Trees created
 in this mode belong to the test admin, not to you.
 
+Under Docker (`npm run dev`, site on :3004) one more line is needed,
+because the API container runs with `NODE_ENV=production` by default
+and the backend refuses the test token there:
+
+```
+OHANA_API_NODE_ENV=development
+```
+
+Then restart the containers (`docker compose up -d --force-recreate`)
+so the API picks up the new environment.
+
 This is a deliberate backdoor, so it is fenced: the backend only honours
 the token when `OHANA_E2E_TEST_TOKEN` is set in its environment and
 `NODE_ENV` is not `production`, and it prints a loud warning at startup
