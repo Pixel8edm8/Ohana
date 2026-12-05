@@ -1,8 +1,42 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+	<!-- A link field inside a pending <change> may be empty: an empty
+	     value is a proposal to CLEAR that link (see backend/xmlTools,
+	     submitChange). A <person> never carries an empty link — the
+	     element is simply absent there. -->
+	<xs:simpleType name="emptyOrPositiveInteger">
+		<xs:union memberTypes="xs:positiveInteger">
+			<xs:simpleType>
+				<xs:restriction base="xs:string">
+					<xs:enumeration value=""/>
+				</xs:restriction>
+			</xs:simpleType>
+		</xs:union>
+	</xs:simpleType>
 	<xs:element name="families">
 		<xs:complexType>
 			<xs:sequence>
+				<!-- Verified administrators, keyed by the SHA-256 hash of
+				     their Google id (see backend/auth.ts). The raw Google id
+				     is never stored. A tree whose adminUserId has no row
+				     here (the legacy 'placeholder-user' value) is unclaimed. -->
+				<xs:element name="admins" minOccurs="0" maxOccurs="1">
+					<xs:complexType>
+						<xs:sequence>
+							<xs:element name="admin" minOccurs="0" maxOccurs="unbounded">
+								<xs:complexType>
+									<xs:sequence>
+										<xs:element name="email" type="xs:string" minOccurs="0"/>
+										<xs:element name="name" type="xs:string" minOccurs="0"/>
+										<xs:element name="firstSeen" type="xs:string" minOccurs="0"/>
+									</xs:sequence>
+									<xs:attribute name="id" type="xs:string" use="required"/>
+									<xs:attribute name="provider" type="xs:string" use="optional"/>
+								</xs:complexType>
+							</xs:element>
+						</xs:sequence>
+					</xs:complexType>
+				</xs:element>
 				<xs:element name="tree" maxOccurs="unbounded" minOccurs="0">
 					<xs:complexType>
 						<xs:sequence>
@@ -19,6 +53,7 @@
 										<xs:element name="parent1ID" type="xs:positiveInteger" minOccurs="0" nillable="true"/>
 										<xs:element name="parent2ID" type="xs:positiveInteger" minOccurs="0" nillable="true"/>
 										<xs:element name="bio" type="xs:string" minOccurs="0"/>
+										<xs:element name="pronouns" type="xs:string" minOccurs="0"/>
 									</xs:sequence>
 									<xs:attribute name="id" type="xs:positiveInteger" use="required"/>
 								</xs:complexType>
@@ -35,10 +70,11 @@
 														<xs:element name="suffix" type="xs:string" minOccurs="0"/>
 														<xs:element name="birthDate" type="xs:string" minOccurs="0"/>
 														<xs:element name="deathDate" type="xs:string" minOccurs="0"/>
-														<xs:element name="spouseID" type="xs:positiveInteger" minOccurs="0" nillable="true"/>
-														<xs:element name="parent1ID" type="xs:positiveInteger" minOccurs="0" nillable="true"/>
-														<xs:element name="parent2ID" type="xs:positiveInteger" minOccurs="0" nillable="true"/>
+														<xs:element name="spouseID" type="emptyOrPositiveInteger" minOccurs="0" nillable="true"/>
+														<xs:element name="parent1ID" type="emptyOrPositiveInteger" minOccurs="0" nillable="true"/>
+														<xs:element name="parent2ID" type="emptyOrPositiveInteger" minOccurs="0" nillable="true"/>
 														<xs:element name="bio" type="xs:string" minOccurs="0"/>
+										<xs:element name="pronouns" type="xs:string" minOccurs="0"/>
 													</xs:sequence>
 													<xs:attribute name="type" type="xs:string" use="required"/>
 													<xs:attribute name="personId" type="xs:positiveInteger" use="optional"/>

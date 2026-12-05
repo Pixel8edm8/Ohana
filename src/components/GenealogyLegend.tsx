@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { Panel } from '@xyflow/react';
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+import { faChild, faGenderless, faHeart, faMars, faVenus } from '@fortawesome/free-solid-svg-icons';
 import type { GenealogyLinkCategory } from '../types/family';
 import { GENEALOGY_SYMBOLS } from '../utils/genealogyLayout';
 import { GenealogySymbolGlyph } from './GenealogyEdge';
@@ -114,6 +116,45 @@ export const GenealogyLegend: React.FC<GenealogyLegendProps> = ({ activeCategori
                   />
                   <span>Deceased Member (†)</span>
                 </li>
+              </ul>
+            </section>
+
+            <section aria-label="Card icons">
+              <div
+                style={{
+                  fontSize: '0.78em',
+                  fontWeight: 700,
+                  textTransform: 'uppercase',
+                  color: '#475569',
+                  marginBottom: '5px',
+                }}
+              >
+                Card Icons
+              </div>
+              <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: '5px' }}>
+                {[
+                  { icon: faMars, label: 'he/him' },
+                  { icon: faVenus, label: 'she/her' },
+                  { icon: faGenderless, label: 'they/them' },
+                  { icon: faHeart, label: 'Married' },
+                  { icon: faChild, label: 'Parent' },
+                ].map(({ icon, label }) => (
+                  <li key={label} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <span
+                      style={{
+                        width: '26px',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                        color: '#475569',
+                      }}
+                    >
+                      <FontAwesomeIcon icon={icon} />
+                    </span>
+                    <span>{label}</span>
+                  </li>
+                ))}
               </ul>
             </section>
 

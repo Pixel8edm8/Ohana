@@ -1,9 +1,10 @@
+
 import { FamilyTreeView } from './FamilyTreeView'
 import { useParams } from 'react-router-dom'
 
 export default function CollaboratorView() {
   const { treeId = '' } = useParams<{ treeId: string }>()
-  if (!treeId || !(/^(\d+|default-tree)$/.test(treeId))) {
+  if (!treeId || !(/^\d+$/.test(treeId))) {
     return (
       <div style={{ padding: 24 }}>
         <h2>Family Tree Not Found</h2>
@@ -15,7 +16,7 @@ export default function CollaboratorView() {
     <div style={{ padding: 24 }}>
       <h1>Family Tree</h1>
       <p>You are viewing this tree as a collaborator.</p>
-      <FamilyTreeView treeId={treeId} />
+      <FamilyTreeView treeId={treeId} showSuggestAdd showSuggestLink />
     </div>
   )
 }
