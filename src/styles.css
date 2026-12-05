@@ -299,6 +299,30 @@ h1 span {
   display: grid;
   place-items: center;
 }
+/* Error banners: red background with an X icon, never a green checkmark. */
+.error-banner {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  padding: 11px 14px;
+  border-radius: 9px;
+  font-size: 12px;
+  margin-bottom: 18px;
+}
+.error-banner button {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  display: grid;
+  place-items: center;
+}
+.error-banner a {
+  color: inherit;
+}
 .content-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.75fr) minmax(245px, 0.8fr);

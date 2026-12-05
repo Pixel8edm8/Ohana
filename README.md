@@ -25,7 +25,55 @@ You will need to ensure that you have a ```.env``` file in the same directory as
 
 You will need to ensure that ```npm``` and ```node``` are installed.
 
+### Admin sign-in and My Trees
+
+Ohana identifies tree administrators through Google sign-in. The backend
+verifies the Google ID token and stores a hash of the Google user id as
+the tree's owner in `backend/Ohana.xml` (in the `<admins>` registry and
+each tree's `adminUserId`); the raw Google id is never stored. One admin
+can own many trees, listed under **My Trees** (`/trees`, or "Open an
+Existing Tree" on the landing page). Trees created before OAuth are
+unclaimed and can be claimed from My Trees by the first signed-in admin.
+
+- `GOOGLE_CLIENT_ID` (backend) and `VITE_GOOGLE_CLIENT_ID` (frontend)
+  must be the same value — see `.env.example`. Without the backend
+  value, admin actions fail instead of silently treating the caller as
+  an admin.
+- Admin pages (the editor, My Trees) require sign-in and show a
+  sign-in page when nobody is signed in. Shared tree links
+  (`/tree/:treeId`) stay public: anyone with the link can view the tree
+  and suggest changes.
+- The tree's owner edits it directly and cannot suggest changes on
+  their own tree; suggestions are for collaborators only.
+
+After changing the server code, rebuild and restart it (`npm run
+dev:api` rebuilds the backend from `backend/` and serves it on
+`http://localhost:3000`) — the frontend talks to that server, so a
+stale server build will keep answering with the old routes.
+
 Ensure that your network has exposed port ```8080``` from your computer, and has a valid SSL certificate, if you would like the Ohana App to be used by others.
+
+### E2E test mode (Selenium)
+
+Google sign-in cannot be automated — Google blocks it as bot traffic — so
+end-to-end tests get a login bypass. Set both of these in `.env` to the
+same made-up secret:
+
+```
+OHANA_E2E_TEST_TOKEN=pick-a-secret
+VITE_E2E_TEST_TOKEN=pick-a-secret
+```
+
+Restart the API and the frontend. The app is then signed in as a test
+admin ("E2E Test Admin") from the first page load, with no Google
+involved, and Selenium can drive the admin pages directly. Trees created
+in this mode belong to the test admin, not to you.
+
+This is a deliberate backdoor, so it is fenced: the backend only honours
+the token when `OHANA_E2E_TEST_TOKEN` is set in its environment and
+`NODE_ENV` is not `production`, and it prints a loud warning at startup
+while the mode is on. Leave both variables unset for normal use, and
+never set them on a deployed server.
 
 ### Hosting with the Docker Container
 

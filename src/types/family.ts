@@ -1,59 +1,53 @@
-export type RelationKind = 'Parent' | 'Child' | 'Ward' | 'Guardian' | 'Spouse';
+// The stored model is exactly Ohana.xsd: a person carries their links as
+// ID fields (spouseID, parent1ID, parent2ID). Children are derived, never
+// stored. Only Parent, Child, and Spouse exist — Ward and Guardian were
+// erroneous roles with no home in the schema and are gone.
+export type RelationKind = 'Parent' | 'Child' | 'Spouse';
 
-// With the five-kind restriction, a relationship's type is always its kind.
-// (The old open-ended type — Biological, Adoptive, Step, Foster, ... — is
-// gone; the server overwrites `type` with `kind` on every write.)
 export type RelationType = RelationKind;
 
 export interface Member {
-  id: string;
-  firstName: string;
-  middlename?: string;
-  lastName: string;
+  id: string; // xs:positiveInteger
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
   suffix?: string;
-  preferredName?: string;
-  pronouns?: string;
   birthDate?: string;
   deathDate?: string;
-  isLiving: boolean;
-  notes?: string;
+  spouseID?: string; // xs:positiveInteger
+  parent1ID?: string; // xs:positiveInteger
+  parent2ID?: string; // xs:positiveInteger
+  bio?: string;
+  pronouns?: string;
 }
 
+// A relationship is DERIVED from the ID links above — the backend builds it
+// from the people on every read. `id` is synthetic (`rel-<from>-<to>-<kind>`).
 export interface Relationship {
   id: string;
   fromId: string;
   toId: string;
   kind: RelationKind;
   type: RelationType;
-  notes?: string;
 }
 
-/**
- * Collaborator suggestion persisted in `Ohana.xml` under `<suggestion>`.
- */
-export type SuggestionAction =
-  | 'add-member'
-  | 'add-relationship'
-  | 'edit-member'
-  | 'delete-relationship';
-
-export type SuggestionStatus = 'pending' | 'approved' | 'rejected';
-
-export interface TreeSuggestion {
+// A pending change proposal (a <change> in the tree's <pendingChanges>).
+// `id` is the change's index in that list, as a string; `personId` is the
+// person it targets (absent for an add). The remaining fields are the
+// proposed person values, in schema order.
+export interface PendingChange extends Omit<Partial<Member>, 'id'> {
   id: string;
-  action: SuggestionAction;
-  status: SuggestionStatus;
-  submittedBy: string;
-  createdAt: string;
-  notes?: string;
-  member?: Partial<Member>;
-  relationship?: Partial<Relationship>;
+  type: 'add' | 'edit' | 'delete';
+  personId?: string;
 }
 
-/**
- * Normalized visual categories covering only Parent/Child, Guardian/Ward, and Spouse.
- */
-export type GenealogyLinkCategory = 'parent-child' | 'guardian-ward' | 'spouse';
+// Living status is derived, never stored: a person is living while they
+// have no deathDate.
+export function isLivingMember(member: Pick<Member, 'deathDate'>): boolean {
+  return member.deathDate === undefined || member.deathDate === '';
+}
+
+export type GenealogyLinkCategory = 'parent-child' | 'spouse';
 
 export interface GenealogySymbolSpec {
   category: GenealogyLinkCategory;

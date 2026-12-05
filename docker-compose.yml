@@ -1,4 +1,39 @@
 services:
+  # The Express API (backend/server.ts). The frontend calls it at the URL
+  # in VITE_API_URL (see .env / inject-vars.sh); in dev it is
+  # http://localhost:3000. The bind mount keeps Ohana.xml on the host so
+  # the data survives container rebuilds.
+  ohana-api:
+    image: ghcr.io/pixel8edm8/ohana:api
+    build:
+      context: .
+      dockerfile: ./docker/DockerFile.api
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./backend/Ohana.xml:/app/backend/Ohana.xml
+    environment:
+      - NODE_ENV=production
+      - OHANA_XML_PATH=/app/backend/Ohana.xml
+      # Same Google client id as the frontend's VITE_GOOGLE_CLIENT_ID
+      # (from .env); the API verifies ID tokens against it to decide who
+      # owns each tree. Unset = admin actions fail with 503.
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
+    restart: unless-stopped
+    # /api/me answers anonymously, so it doubles as the health probe:
+    # ohana-dev waits for this before starting (Ahmed's service_healthy
+    # gate, folded into the one API service).
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - fetch('http://127.0.0.1:3000/api/me').then(() => process.exit(0)).catch(() => process.exit(1))
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
   ohana-app:
     image: ghcr.io/pixel8edm8/ohana:latest
     build:
@@ -10,6 +45,8 @@ services:
       - NODE_ENV=production
     env_file:
       - .env
+    depends_on:
+      - ohana-api
     restart: unless-stopped
 
   ohana-dev:
@@ -27,32 +64,12 @@ services:
       - CHOKIDAR_USEPOLLING=true
     env_file:
       - .env
+    depends_on:
+      ohana-api:
+        condition: service_healthy
     stdin_open: true
     tty: true
     restart: unless-stopped
-    depends_on:
-      ohana-backend:
-        condition: service_healthy
-
-  ohana-backend:
-    build:
-      context: .
-      dockerfile: ./docker/DockerFile.backend
-    ports:
-      - "3000:3000"
-    volumes:
-      - ./backend/Ohana.xml:/app/backend/Ohana.xml
-    restart: unless-stopped
-    healthcheck:
-      test:
-        - CMD
-        - node
-        - -e
-        - fetch('http://127.0.0.1:3000/api/trees/health/people').then(() => process.exit(0)).catch(() => process.exit(1))
-      interval: 5s
-      timeout: 3s
-      retries: 10
-      start_period: 5s
 
 volumes:
   ohana_dev_node_modules:
