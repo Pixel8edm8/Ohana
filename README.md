@@ -119,6 +119,16 @@ If you wish to install the Ohana App on your own server, and you do not wish to 
 
 Enjoy!
 
+### Credits
+
+Ohana was built by Team C:
+
+- Regam Baral
+- Owen Lytle
+- Ahmed Yemliha
+- Ethanael Moody
+- Sal Palladino
+
 ### Becoming a contributor of Ohana
 
 To start contributing to Ohana, you should go to ```docs``` in the root folder, and read how to use the docker containers to develop. Then, create a pull request with your changes.
