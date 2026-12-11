@@ -1,3 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
 <families xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="OhanaXSD.xsd">
-
+  <admins>
+    <admin id="0accfaf66bdffd432a0bc69df55e7ebe918c33251c68febbcc8f05f9b7d262bd" provider="google">
+      <email>emoody@oswego.edu</email>
+      <name>Ethanael Moody</name>
+      <firstSeen>2026-12-04T16:55:46.255Z</firstSeen>
+    </admin>
+  </admins>
+  <tree id="1" adminUserId="placeholder-user"></tree>
+  <tree id="1796404049494" adminUserId="0accfaf66bdffd432a0bc69df55e7ebe918c33251c68febbcc8f05f9b7d262bd">
+    <person id="1">
+      <firstName>Ethanael</firstName>
+      <lastName>Moody</lastName>
+    </person>
+    <person id="2">
+      <firstName>Todd</firstName>
+      <lastName>Moody</lastName>
+    </person>
+    <person id="3">
+      <firstName>Elaine</firstName>
+      <lastName>Haffenden</lastName>
+      <spouseID>5</spouseID>
+    </person>
+    <person id="5">
+      <firstName>Ed</firstName>
+      <lastName>Haffenden</lastName>
+      <spouseID>3</spouseID>
+    </person>
+    <person id="6">
+      <firstName>Ella</firstName>
+      <lastName>Moody</lastName>
+      <parent2ID>2</parent2ID>
+      <pronouns>she/her</pronouns>
+    </person>
+  </tree>
+  <tree id="1796404287124" adminUserId="0accfaf66bdffd432a0bc69df55e7ebe918c33251c68febbcc8f05f9b7d262bd"></tree>
 </families>
